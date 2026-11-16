@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.8.4';
+  const VERSION = '1.8.5';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -308,7 +308,8 @@
     if (planilla !== '#') $('#lnkPlanilla').href = planilla;
   }
 
-  const claseEstado = estado => ({ 'Conciliado': 'ok', 'Observado': 'alerta', 'Pendiente revisión': 'pendiente' }[estado] || '');
+  const nombreEstado = e => (e === 'Pendiente revisión' ? 'Ingresado' : e);   // copias guardadas en el teléfono antes del cambio de nombre
+  const claseEstado = estado => ({ 'Conciliado': 'ok', 'Observado': 'alerta', 'Ingresado': 'pendiente' }[nombreEstado(estado)] || '');
 
   function pintarLista(filas) {
     const ul = $('#ultimos');
@@ -325,7 +326,7 @@
       b.innerHTML = `<span class="lista-prov">${esc(f.proveedor || f.detalle || f.movimiento || f.id)}</span>
         <span class="lista-monto">${clp(f.monto)}</span>
         <span class="lista-sub">${esc(fechaCorta(f.fecha))} · ${esc(f.id)}</span>
-        <span class="chip ${claseEstado(f.estado)}">${esc(f.estado || '')}</span>`;
+        <span class="chip ${claseEstado(f.estado)}">${esc(nombreEstado(f.estado) || '')}</span>`;
       b.onclick = () => abrirRegistro(f);
       li.appendChild(b);
       ul.appendChild(li);
@@ -2005,7 +2006,7 @@
     $('#btnFrecuente').hidden = !d || !GASTOS.includes(d.movimiento);
     est.listoActual = r ? {
       id: r.id, fecha: d.fecha, monto: d.monto, proveedor: d.proveedor, detalle: d.detalle, movimiento: d.movimiento,
-      tipoDoc: d.tipoDoc, numero: d.numero, estado: 'Pendiente revisión', respaldoUrl: r.respaldoUrl, controlTarjeta: r.controlTarjeta
+      tipoDoc: d.tipoDoc, numero: d.numero, estado: 'Ingresado', respaldoUrl: r.respaldoUrl, controlTarjeta: r.controlTarjeta
     } : null;
     history.replaceState({ vista: 'listo', prof: profundidad() }, '');
     mostrar('listo');
@@ -2045,7 +2046,7 @@
     if (!x) return;
     const f = x.registro, anulado = f.estado === 'Anulado';
     $('#rgId').textContent = f.id;
-    $('#rgEstado').textContent = f.estado || '';
+    $('#rgEstado').textContent = nombreEstado(f.estado) || '';
     $('#rgEstado').className = 'chip ' + claseEstado(f.estado);
     $('#rgMonto').textContent = clp(f.monto);
     $('#rgProveedor').textContent = [f.proveedor || f.detalle || f.movimiento || '', f.razonSocial && f.razonSocial !== f.proveedor ? f.razonSocial : '']
@@ -2128,7 +2129,7 @@
     $('#segMovimiento').classList.add('bloqueado');
     $('#provEstado').textContent = '';
     $('#avisoEdicion').hidden = false;
-    $('#textoEdicion').textContent = f.estado === 'Pendiente revisión' || f.estado === 'Observado'
+    $('#textoEdicion').textContent = nombreEstado(f.estado) === 'Ingresado' || f.estado === 'Observado'
       ? 'Corrige lo que necesites. El tipo de movimiento no se cambia: si está mal, deshaz el registro.'
       : `Este registro ya está ${String(f.estado || '').toLowerCase()}: si cambias monto, fecha, medio de pago u otro dato del documento, volverá a revisión (Observado).`;
     $('#btnGuardar').textContent = 'Guardar cambios';

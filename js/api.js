@@ -145,7 +145,7 @@ const Demo = (() => {
       { nombre: 'Recarga caja chica', ceco: '' }, { nombre: 'Otros', ceco: '' }
     ],
     medios: ['Tarjeta MP', 'QR Mercado Pago', 'Transferencia MP', 'Tarjeta Santander', 'Transferencia Santander', 'Efectivo'],
-    estados: ['Pendiente revisión', 'Revisado', 'Conciliado', 'Observado', 'Anulado'],
+    estados: ['Ingresado', 'Revisado', 'Conciliado', 'Observado', 'Anulado'],
     cecos: [{ codigo: 'ADMVTA-GASVAR-GASADM', significado: 'Gastos administrativos variables' },
       { codigo: 'ADMTVA-GASVAR-GASCOM', significado: 'Gastos comerciales variables' },
       { codigo: 'nRC-INT-SAT', significado: 'Internet satelital no recurrente' }]
@@ -169,7 +169,7 @@ const Demo = (() => {
   const base = { movimiento: 'Desembolso MP', tipoDoc: 'Boleta electrónica', rut: '', ceco: '', medio: 'Tarjeta MP', rinde: 'Demo', observaciones: '', conciliacion: '' };
   const ultimos = [
     Object.assign({}, base, { id: 'CC-2026-0006', fecha: '2026-10-27', proveedor: 'COPEC S.A.', numero: '45872310', rut: '99.520.000-7', monto: 25990,
-      detalle: 'Combustible camioneta', categoria: 'Combustible', estado: 'Pendiente revisión', controlTarjeta: '✓ ****1234', respaldoUrl: '#' }),
+      detalle: 'Combustible camioneta', categoria: 'Combustible', estado: 'Ingresado', controlTarjeta: '✓ ****1234', respaldoUrl: '#' }),
     Object.assign({}, base, { id: 'CC-2026-0005', fecha: '2026-10-24', proveedor: 'Ferretería El Maestro Ltda.', numero: '7781', monto: 59500,
       detalle: 'Materiales instalación', categoria: 'Materiales y ferretería', estado: 'Conciliado', conciliacion: 'MP 24-10 op 1234',
       controlTarjeta: '✓ ****1234', respaldoUrl: '#' }),
@@ -234,7 +234,7 @@ const Demo = (() => {
       case 'guardar': {
         const id = 'CC-2026-' + String(++correlativo).padStart(4, '0'), d = datos.datos || {};
         const control = /^Tarjeta/.test(d.medio) && !d.reembolso ? '✓ ****1234' : 'No aplica';
-        ultimos.unshift(Object.assign({}, base, d, { id, estado: 'Pendiente revisión', controlTarjeta: control, respaldoUrl: '#',
+        ultimos.unshift(Object.assign({}, base, d, { id, estado: 'Ingresado', controlTarjeta: control, respaldoUrl: '#',
           representacion: undefined, reembolso: undefined, re: d.reembolso || null, rinde: d.reembolso ? d.reembolso.nombre : d.rinde }));
         return { ok: true, id, fila: 4 + correlativo, respaldoUrl: '#', resumenUrl: '#', planillaUrl: '#', controlTarjeta: control, alertas: [] };
       }
@@ -242,7 +242,7 @@ const Demo = (() => {
       case 'registro': {
         const f = buscar(datos.id);
         if (!f) return Promise.reject(new Api.ErrorApi('No existe el registro ' + datos.id, 'servidor'));
-        const motivo = f.estado === 'Pendiente revisión' ? '' : 'ya está ' + f.estado.toLowerCase();
+        const motivo = f.estado === 'Ingresado' ? '' : 'ya está ' + f.estado.toLowerCase();
         return { ok: true, registro: Object.assign({}, f), representacion: f.categoria === 'Atención a clientes' ? (f.rep || null) : null,
           reembolso: f.re ? Object.assign({ estado: f.re.fecha ? 'Transferido' : 'Pendiente' }, f.re) : null, deshacer: { permitido: !motivo, motivo } };
       }
