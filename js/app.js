@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.8.3';
+  const VERSION = '1.8.4';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -3462,10 +3462,11 @@
   }
 
   /** Enlace de vinculación: …/#vincular=<base64url de {u: url, t: clave, n: nombre}>. El "#" no viaja a ningún servidor web. */
-  async function vincularDesdeEnlace() {
-    const m = location.hash.match(/^#vincular=([\w-]+)/);
-    if (!m) return;
-    history.replaceState(history.state, '', location.pathname + location.search);
+  async function vincularDesdeEnlace(pegado) {
+    // pegado: el enlace copiado a mano en Ajustes (iPhone: Safari y la app instalada no comparten datos)
+    const m = pegado !== undefined ? String(pegado).match(/#vincular=([\w-]+)/) : location.hash.match(/^#vincular=([\w-]+)/);
+    if (!m) { if (pegado !== undefined) toast('Ese texto no es un enlace de vinculación'); return; }
+    if (pegado === undefined) history.replaceState(history.state, '', location.pathname + location.search);
     let datos;
     try {
       const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -3704,6 +3705,13 @@
     $('#btnOtro').onclick = () => volverInicio(() => { nuevaCaptura(); abrirCamara(); });
     $('#btnCorregirListo').onclick = () => { if (est.listoActual) abrirRegistro(est.listoActual); };
     $('#btnFrecuente').onclick = guardarFrecuente;
+    $('#btnVincularEnlace').onclick = async () => {
+      const v = $('#aEnlace').value.trim();
+      if (!v) { toast('Pega primero el enlace'); return; }
+      await vincularDesdeEnlace(v);
+      $('#aEnlace').value = '';
+      if (Api.configurada()) cargarAjustes();
+    };
     $('#btnNuevaCategoria').onclick = nuevaCategoria;
     $('#v-ajustes').addEventListener('click', e => {
       const b = e.target.closest('[data-quitar]');
