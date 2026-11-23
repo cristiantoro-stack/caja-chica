@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.9.0';
+  const VERSION = '1.9.1';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -256,7 +256,7 @@
     let v = st.vista || 'inicio';
     // Salir de un acta a medio llenar no pierde nada: queda como borrador y el inicio ofrece seguirla
     if (est.vista === 'entrega' && v !== 'entrega') soltarEntrega();
-    if (est.vista === 'listo' || v === 'listo' || est.vista === 'acta' || v === 'acta' || (v === 'datos' && !hayDocumento() && !est.edicion)
+    if (est.vista === 'listo' || v === 'listo' || est.vista === 'acta' || v === 'acta' || (v === 'datos' && ((!hayDocumento() && !est.edicion) || (est.reemplazo && !est.edicion)))
       || (v === 'paginas' && !est.paginas.length) || (v === 'registro' && !est.registro) || (v === 'entrega' && !est.entrega)) {
       if ((st.prof || 0) > 0) { volverInicio(); return; }
       v = 'inicio';
@@ -418,6 +418,7 @@
     est.origen = s.origen;
     est.capturadoEn = s.capturadoEn;
     est.modoTira = s.modoTira || 'auto';
+    est.reemplazo = s.reemplazo && s.reemplazo.id && !est.pdf ? s.reemplazo : null;
     $('#chkUnir').checked = !!s.unir;
   }
 
@@ -458,13 +459,14 @@
   /** Seguir la captura: a "Datos del gasto" si ya se estaban llenando (o es un PDF); si no, a las páginas. */
   function retomarCaptura(vista) {
     $('#avisoSesion').hidden = true;
-    if (est.pdf || vista === 'datos' || (!vista && est.formularioGuardado)) { entrarDatos(); return; }
+    if (!est.reemplazo && (est.pdf || vista === 'datos' || (!vista && est.formularioGuardado))) { entrarDatos(); return; }
     pintarPaginas();
     ir('paginas');
   }
 
   /** Entra a "Datos del gasto": aplica lo guardado en el teléfono (si Android cerró la app) o lee el documento. */
   function entrarDatos() {
+    if (est.reemplazo) { pintarPaginas(); if (est.vista !== 'paginas') ir('paginas'); return; }
     ir('datos');
     prepararDatos();
     const f = est.formularioGuardado;
@@ -481,14 +483,84 @@
     pintarAdjuntosDatos();
   }
 
+  // ---------- Cambiar los respaldos de un registro ya guardado ----------
+
+  /** Trae el PDF del registro, lo abre en páginas y deja la captura marcada como cambio de respaldos de ese registro. */
+  async function iniciarCambioRespaldo(f) {
+    const x = est.registro;
+    if (!f || !f.id || est.convirtiendo > 0 || est.guardando || !x || x.operando || est.vista !== 'registro') return;
+    if (!Api.demo && !Api.configurada()) { toast('Primero vincula la app (Conexión con Drive)'); return; }
+    if (hayDocumento() && !(await preguntar('Captura sin terminar', `Tienes un documento sin guardar: se descartará para cambiar los respaldos de ${f.id}.`, 'Descartar y seguir', 'Cancelar'))) return;
+    x.operando = true;
+    pintarRegistro();
+    toast('Abriendo el respaldo de ' + f.id + '…', 3000);
+    let r;
+    try {
+      r = await Api.llamar('respaldoPdf', { id: f.id, registrado: f.registrado || null }, { espera: 90000 });
+    } catch (e) {
+      toast((e.codigo === 'red' ? 'Sin conexión: para cambiar respaldos necesitas internet' : 'No se pudo abrir el respaldo: ' + e.message), 6000);
+      return;
+    } finally {
+      x.operando = false;
+      if (est.vista === 'registro') pintarRegistro();
+    }
+    if (est.registro !== x || est.vista !== 'registro') return;       // salió de la ficha mientras bajaba el PDF
+    nuevaCaptura();
+    const gen = est.generacion;
+    est.reemplazo = { id: f.id, registrado: f.registrado || r.registrado || null, registro: f };
+    est.origen = 'respaldo';
+    const bytes = Uint8Array.from(atob(r.b64), c => c.charCodeAt(0));
+    await agregarArchivos([new File([bytes], 'Respaldo actual ' + f.id + '.pdf', { type: 'application/pdf' })], 'respaldo');
+    if (est.generacion === gen && !est.paginas.length && est.reemplazo) {
+      est.reemplazo = null;
+      toast('No se pudo abrir el respaldo actual en la app: cámbialo desde Drive', 6000);
+    }
+  }
+
+  /** Arma el PDF con las páginas actuales y reemplaza el respaldo del registro (el anterior queda como constancia). */
+  async function guardarCambioRespaldo() {
+    const x = est.reemplazo;
+    if (!x || est.guardando) return;
+    if (!est.paginas.length) { toast('Agrega al menos una página'); return; }
+    if (est.paginas.some(p => p.procesando) || est.convirtiendo > 0) { toast('Espera a que terminen de procesarse las páginas'); return; }
+    if (!(await preguntar('Guardar respaldos', `El respaldo de ${x.id} quedará con ${paginasTexto(est.paginas.length)}. El anterior se guarda como constancia.`, 'Guardar', 'Seguir editando'))) return;
+    est.guardando = true;
+    pintarPaginas();
+    try {
+      const archivo = await armarArchivo({ tipoDoc: 'Respaldo', numero: x.id, rinde: Api.config().nombre || '' });
+      if (archivo.blob.size > MAX_BYTES) throw new Error('El documento supera 20 MB: quita o achica páginas');
+      const r = await Api.llamar('reemplazarRespaldo', {
+        id: x.id, registrado: x.registrado, por: Api.config().nombre || '',
+        archivo: { b64: await aBase64(archivo.blob), paginas: archivo.paginas }, meta: { versionApp: VERSION }
+      }, { espera: 150000 });
+      est.guardando = false;
+      await terminarSesion();
+      toast(r.sinCambios ? `El respaldo de ${x.id} ya estaba así ✓`
+        : r.estado === 'Observado' && x.registro && x.registro.estado !== 'Observado'
+          ? `Respaldo de ${x.id} cambiado. Quedó Observado para que A&F lo revise` : `Respaldo de ${x.id} actualizado ✓`, 6000);
+      if (r.advertencia) setTimeout(() => toast(r.advertencia, 7000), 6200);
+      const registro = Object.assign({}, x.registro || { id: x.id }, { respaldoUrl: r.respaldoUrl || (x.registro || {}).respaldoUrl });
+      volverInicio(() => abrirRegistro(registro));
+    } catch (e) {
+      toast(e.codigo === 'red' ? 'No se pudo confirmar el cambio (conexión). Vuelve a tocar Guardar: si ya quedó, te lo dirá' : 'No se pudo cambiar el respaldo: ' + e.message, 8000);
+    } finally {
+      est.guardando = false;
+      if (est.vista === 'paginas') pintarPaginas();
+    }
+  }
+
   /** "Datos del gasto": qué se está adjuntando, con acceso para verlo, cambiarlo o sumar más. */
   function pintarAdjuntosDatos() {
     const caja = $('#adjuntosDatos'), n = est.paginas.length;
-    caja.hidden = !!est.edicion || est.vista !== 'datos' || (!n && !est.pdf);
+    caja.hidden = est.vista !== 'datos' || (!est.edicion && !n && !est.pdf);
     if (caja.hidden) return;
     const minis = $('#adjuntosMinis');
     minis.innerHTML = '';
-    if (est.pdf) {
+    $('#btnVerAdjuntos').lastChild.textContent = est.edicion ? 'Cambiar respaldos' : 'Ver, cambiar o agregar';
+    if (est.edicion) {
+      minis.innerHTML = '<span class="adjunto-pdf">PDF</span>';
+      $('#adjuntosTitulo').textContent = 'Respaldo de ' + est.edicion.id;
+    } else if (est.pdf) {
       minis.innerHTML = '<span class="adjunto-pdf">PDF</span>';
       $('#adjuntosTitulo').textContent = est.pdf.nombre || 'Documento PDF';
     } else {
@@ -584,6 +656,7 @@
   function nuevaCaptura() {
     est.generacion = (est.generacion || 0) + 1;
     est.convirtiendo = 0;
+    est.reemplazo = null;
     soltarUltimo();
     est.paginas.forEach(liberar);
     Object.assign(est, { paginas: [], pdf: null, origen: null, capturadoEn: null, lectura: null, categoria: '', movimiento: 'Desembolso MP',
@@ -740,7 +813,7 @@
     const marcas = await Promise.all(archivos.map(esPdf));
     if (!vigente()) return;
     // Sin lector de PDF (por ejemplo, sin conexión la primera vez): un PDF solo, sin nada más en curso, se sube tal cual como antes
-    if (archivos.length === 1 && marcas[0] && !est.paginas.length && !est.pdf) {
+    if (archivos.length === 1 && marcas[0] && !est.paginas.length && !est.pdf && !est.reemplazo) {
       try { await cargarPdfJs(); } catch (e) {
         if (e.sinLector && vigente()) {
           if (archivos[0].size > MAX_BYTES) { toast('El PDF supera 20 MB: pide una versión más liviana', 5000); return; }
@@ -844,7 +917,8 @@
         paginas: listas.map(p => ({ id: p.id, fuente: p.fuente, quad: p.quad, rot: p.rot, modo: p.modo, salida: p.salida, mini: p.mini, ancho: p.ancho, alto: p.alto,
           version: p.version, captura: p.captura || null })),
         pdf: est.pdf ? { blob: est.pdf.blob, nombre: est.pdf.nombre } : null,
-        origen: est.origen, capturadoEn: est.capturadoEn, unir: $('#chkUnir').checked, modoTira: est.modoTira
+        origen: est.origen, capturadoEn: est.capturadoEn, unir: $('#chkUnir').checked, modoTira: est.modoTira,
+        reemplazo: est.reemplazo ? { id: est.reemplazo.id, registrado: est.reemplazo.registrado, registro: est.reemplazo.registro } : null
       });
     } catch (e) { /* sin espacio en el teléfono: la captura sigue en memoria */ }
   }
@@ -861,7 +935,7 @@
       if (dePdf) b.title = (p.captura.archivo || 'PDF') + ' · página ' + p.captura.pagina;
       b.innerHTML = (p.miniUrl ? `<img src="${p.miniUrl}" alt="">` : '') + `<span class="pagina-num">${i + 1}</span>`
         + (dePdf ? '<span class="pagina-pdf">PDF</span>' : '');
-      b.onclick = () => { if (!p.procesando) abrirVista(p); };
+      b.onclick = () => { if (!p.procesando && !est.guardando) abrirVista(p); };
       cont.appendChild(b);
     });
     $('#filaUnir').hidden = est.paginas.length < 2;
@@ -872,9 +946,14 @@
       t.innerHTML = '<span class="girando"></span><span>' + esc(est.convirtiendoNombre || 'Abriendo PDF') + '…</span>';
       cont.appendChild(t);
     }
-    const ocupado = est.paginas.some(p => p.procesando) || est.convirtiendo > 0, n = est.paginas.length;
+    const ocupado = est.paginas.some(p => p.procesando) || est.convirtiendo > 0 || !!est.guardando, n = est.paginas.length;
+    const rz = est.reemplazo;
+    ['#btnMasCamara', '#btnMasGaleria', '#btnMasArchivo'].forEach(s => { $(s).disabled = !!est.guardando; });
+    $('#avisoReemplazo').hidden = !rz;
+    if (rz) $('#textoReemplazo').textContent = `Cambiando los respaldos de ${rz.id}: quita, edita o suma páginas y guarda. El respaldo anterior queda guardado como constancia.`;
     $('#btnContinuar').disabled = !n || ocupado;
-    $('#btnContinuar').textContent = est.convirtiendo > 0 ? 'Abriendo PDF…' : ocupado ? 'Procesando…' : `Continuar (${paginasTexto(n)})`;
+    $('#btnContinuar').textContent = est.guardando && rz ? 'Guardando respaldo…' : est.convirtiendo > 0 ? 'Abriendo PDF…' : ocupado ? 'Procesando…'
+      : rz ? `Guardar respaldos de ${rz.id} (${paginasTexto(n)})` : `Continuar (${paginasTexto(n)})`;
     pintarTira();
   }
 
@@ -1448,7 +1527,7 @@
     unirPaginas();
     const otra = est.paginas[Math.min(i, est.paginas.length - 1)];
     if (otra && otra.salida && !otra.procesando) { mostrarEnVista(otra); pintarPaginas(); }
-    else cerrarCapa(est.paginas.length ? null : 'inicio');
+    else cerrarCapa(est.paginas.length || est.reemplazo ? null : 'inicio');
   }
 
   // ---- En el editor: "Ver" muestra el resultado con los ajustes actuales, antes de aceptarlos ----
@@ -1612,7 +1691,7 @@
     est.paginas = est.paginas.filter(x => x !== p);
     olvidarLectura();
     guardarSesion();
-    cerrarCapa(est.paginas.length ? null : 'inicio');
+    cerrarCapa(est.paginas.length || est.reemplazo ? null : 'inicio');
     unirPaginas();
   }
 
@@ -2076,6 +2155,7 @@
   async function guardar(forzar) {
     if (est.guardando) return;
     if (est.edicion) { guardarEdicion(); return; }
+    if (est.reemplazo) { guardarCambioRespaldo(); return; }
     const d = leerFormulario(), error = validar(d);
     if (error) { toast(error); return; }
     if (est.paginas.some(p => p.procesando) || est.convirtiendo > 0) { toast('Espera a que terminen de procesarse las páginas'); return; }
@@ -2142,6 +2222,7 @@
   async function terminarSesion(conservar) {
     est.generacion = (est.generacion || 0) + 1;
     est.convirtiendo = 0;
+    est.reemplazo = null;
     if (!conservar) est.paginas.forEach(liberar);
     est.paginas = [];
     est.pdf = null;
@@ -2244,6 +2325,8 @@
     $('#rgPdf').href = pdf;
     const listo = !x.cargando && !x.error && !!x.deshacer, puede = listo && x.deshacer.permitido;
     $('#rgCorregir').hidden = anulado;
+    $('#rgRespaldos').hidden = anulado;
+    $('#rgRespaldos').disabled = !listo || x.fichaLeida === false || !!x.operando;
     $('#rgCorregir').disabled = !listo || x.fichaLeida === false || !!x.operando;
     $('#rgCorregir').lastChild.textContent = x.cargando ? 'Cargando…' : 'Corregir datos';
     $('#rgDeshacer').hidden = anulado || (listo && !puede);
@@ -3757,8 +3840,21 @@
     $('#btnMasGaleria').onclick = () => $('#inGaleria').click();
     $('#btnMasArchivo').onclick = () => $('#inMasArchivo').click();
     $('#inMasArchivo').onchange = e => tomarArchivos(e, 'archivo');
-    $('#btnContinuar').onclick = entrarDatos;
-    $('#btnVerAdjuntos').onclick = () => { if (est.pdf) abrirPdfEnPaginas(); else { pintarPaginas(); ir('paginas'); } };
+    $('#btnContinuar').onclick = () => { if (est.reemplazo) guardarCambioRespaldo(); else entrarDatos(); };
+    $('#btnVerAdjuntos').onclick = async () => {
+      if (est.edicion) {
+        const original = est.edicion.original;
+        let pendientes = 0;
+        try { pendientes = Object.keys(cambiosEdicion(leerFormulario())).length; } catch (e) { pendientes = 0; }
+        if (pendientes && !(await preguntar('Cambios sin guardar', 'Tienes cambios en los datos sin guardar: si sigues, se pierden. Guárdalos primero con «Guardar cambios».', 'Seguir sin guardar', 'Volver'))) return;
+        history.back();
+        for (let i = 0; i < 20 && est.vista !== 'registro'; i++) await new Promise(r => setTimeout(r, 50));
+        if (est.vista === 'registro' && est.registro && est.registro.registro.id === original.id) iniciarCambioRespaldo(est.registro.registro);
+        return;
+      }
+      if (est.pdf) abrirPdfEnPaginas(); else { pintarPaginas(); ir('paginas'); }
+    };
+    $('#rgRespaldos').onclick = () => { const x = est.registro; if (x && !x.cargando && !x.error && !x.operando) iniciarCambioRespaldo(x.registro); };
     $('#chkUnir').onchange = () => { guardarSesion(); unirPaginas(); };
     $('#btnRevisarTira').onclick = abrirTira;
     $('#tiraModo').onclick = cambiarModoTira;

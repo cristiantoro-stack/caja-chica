@@ -234,11 +234,22 @@ const Demo = (() => {
       case 'guardar': {
         const id = 'CC-2026-' + String(++correlativo).padStart(4, '0'), d = datos.datos || {};
         const control = /^Tarjeta/.test(d.medio) && !d.reembolso ? '✓ ****1234' : 'No aplica';
-        ultimos.unshift(Object.assign({}, base, d, { id, estado: 'Ingresado', controlTarjeta: control, respaldoUrl: '#',
+        ultimos.unshift(Object.assign({}, base, d, { id, estado: 'Ingresado', controlTarjeta: control, respaldoUrl: '#', pdfB64: (datos.archivo || {}).b64 || null,
           representacion: undefined, reembolso: undefined, re: d.reembolso || null, rinde: d.reembolso ? d.reembolso.nombre : d.rinde }));
         return { ok: true, id, fila: 4 + correlativo, respaldoUrl: '#', resumenUrl: '#', planillaUrl: '#', controlTarjeta: control, alertas: [] };
       }
       case 'historial': return { ok: true, filas: ultimos.slice(), total: ultimos.length };
+      case 'respaldoPdf': {
+        const f = buscar(datos.id);
+        if (!f || !f.pdfB64) return Promise.reject(new Api.ErrorApi('En la demostración solo se cambian respaldos de registros guardados en esta sesión', 'servidor'));
+        return { ok: true, id: f.id, nombre: f.id + '.pdf', b64: f.pdfB64, registrado: f.registrado || null };
+      }
+      case 'reemplazarRespaldo': {
+        const f = buscar(datos.id);
+        if (!f) return Promise.reject(new Api.ErrorApi('No existe el registro ' + datos.id, 'servidor'));
+        f.pdfB64 = (datos.archivo || {}).b64 || f.pdfB64;
+        return { ok: true, id: f.id, respaldoUrl: '#', estado: f.estado, advertencia: null };
+      }
       case 'registro': {
         const f = buscar(datos.id);
         if (!f) return Promise.reject(new Api.ErrorApi('No existe el registro ' + datos.id, 'servidor'));

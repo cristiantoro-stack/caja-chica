@@ -151,6 +151,10 @@
 
     <!-- Páginas capturadas -->
     <section class="vista" id="v-paginas">
+      <div class="aviso aviso-dorado" id="avisoReemplazo" hidden>
+        <svg class="ico"><use href="#i-editar"/></svg>
+        <span id="textoReemplazo">Cambiando los respaldos del registro.</span>
+      </div>
       <p class="ayuda">Aquí están todos los respaldos del registro (fotos, imágenes y cada página de los PDF). Toca una página para verla con zoom, editarla o borrarla, y suma más con Cámara, Galería o Archivo: todo queda en un solo PDF. Boleta larga: toma fotos de cerca, de arriba hacia abajo, repitiendo 4–5 líneas entre una y otra.</p>
       <div class="paginas" id="paginas"></div>
       <label class="interruptor" id="filaUnir" hidden>
@@ -302,6 +306,7 @@
       <div class="fila-botones">
         <a class="btn btn-secundario" id="rgPdf" target="_blank" rel="noopener"><svg class="ico"><use href="#i-archivo"/></svg>Ver respaldo</a>
         <button class="btn btn-secundario" id="rgCorregir"><svg class="ico"><use href="#i-editar"/></svg>Corregir datos</button>
+        <button class="btn btn-secundario" id="rgRespaldos"><svg class="ico"><use href="#i-archivo"/></svg>Cambiar respaldos</button>
       </div>
       <button class="btn btn-peligro" id="rgDeshacer"><svg class="ico"><use href="#i-deshacer"/></svg>Deshacer registro</button>
       <button class="btn btn-peligro" id="rgAnular" hidden><svg class="ico"><use href="#i-cerrar"/></svg>Anular registro</button>
