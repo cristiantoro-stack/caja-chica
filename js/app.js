@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.8.5';
+  const VERSION = '1.9.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -56,7 +56,7 @@
   const fechaCorta = iso => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
   const opciones = sel => Array.from($(sel).options).map(o => o.value);
   const listas = () => est.listas || Demo.listas;
-  const hayDocumento = () => !!est.pdf || est.paginas.length > 0;
+  const hayDocumento = () => !!est.pdf || est.paginas.length > 0 || est.convirtiendo > 0;
   const paginasTexto = n => (n === 1 ? '1 página' : `${n} páginas`);
 
   function leerLocal(clave) { try { return JSON.parse(localStorage.getItem(PREFIJO + clave)); } catch (e) { return null; } }
@@ -117,6 +117,7 @@
     if (vista === 'ajustes') cargarAjustes();
     if (vista === 'registro') pintarRegistro();
     if (vista === 'paginas') pintarPaginas();
+    if (vista === 'datos') pintarAdjuntosDatos();
     if (vista === 'entrega' && est.entrega) $('#tituloVista').textContent = est.entrega.tipo === 'Devolución' ? 'Devolución de tarjeta' : 'Entrega de tarjeta';
     if (vista === 'entrega') pintarPersonasActa();
     guardarEtapa(['paginas', 'datos', 'entrega'].includes(vista) && !(vista === 'datos' && est.edicion) ? vista : null);
@@ -474,8 +475,32 @@
       pintarLectura(f.lectura.sugeridos && f.lectura.sugeridos.fecha ? 'ok' : 'ok-sin-fecha');
       pintarControlTarjeta();
       revisarMonto();
-    } else {
+    } else if (!(est.lectura && est.lecturaClave === clavePaginas()) && est.leyendoClave !== clavePaginas()) {
       leerDocumento();
+    }
+    pintarAdjuntosDatos();
+  }
+
+  /** "Datos del gasto": qué se está adjuntando, con acceso para verlo, cambiarlo o sumar más. */
+  function pintarAdjuntosDatos() {
+    const caja = $('#adjuntosDatos'), n = est.paginas.length;
+    caja.hidden = !!est.edicion || est.vista !== 'datos' || (!n && !est.pdf);
+    if (caja.hidden) return;
+    const minis = $('#adjuntosMinis');
+    minis.innerHTML = '';
+    if (est.pdf) {
+      minis.innerHTML = '<span class="adjunto-pdf">PDF</span>';
+      $('#adjuntosTitulo').textContent = est.pdf.nombre || 'Documento PDF';
+    } else {
+      est.paginas.slice(0, 4).forEach(p => {
+        if (!p.miniUrl) return;
+        const img = document.createElement('img');
+        img.src = p.miniUrl;
+        img.alt = '';
+        minis.appendChild(img);
+      });
+      if (n > 4) minis.insertAdjacentHTML('beforeend', `<span class="adjunto-mas">+${n - 4}</span>`);
+      $('#adjuntosTitulo').textContent = 'Respaldo: ' + paginasTexto(n);
     }
   }
 
@@ -557,6 +582,8 @@
   }
 
   function nuevaCaptura() {
+    est.generacion = (est.generacion || 0) + 1;
+    est.convirtiendo = 0;
     soltarUltimo();
     est.paginas.forEach(liberar);
     Object.assign(est, { paginas: [], pdf: null, origen: null, capturadoEn: null, lectura: null, categoria: '', movimiento: 'Desembolso MP',
@@ -586,8 +613,9 @@
     return preguntar('Captura sin terminar', n ? `¿Descartar ${n === 1 ? 'la página capturada' : `las ${n} páginas capturadas`}?` : '¿Descartar el PDF sin guardar?', 'Descartar', 'Conservar');
   }
 
-  function agregarFoto(blob, origen, captura) {
-    const p = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), rot: 0, modo: 'documento', procesando: true,
+  function agregarFoto(blob, origen, captura, opciones) {
+    const completa = !!(opciones && opciones.completa);
+    const p = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), rot: 0, modo: completa ? 'color' : 'documento', procesando: true,
       captura: captura || { via: origen } };
     est.paginas.push(p);
     est.origen = est.origen || origen;
@@ -601,7 +629,7 @@
         const fuente = await Escaner.cargar(blob);
         // La foto de la cámara se guarda tal cual (sin volver a comprimirla) si no hubo que achicarla
         p.fuente = fuente.original && blob.type === 'image/jpeg' ? blob : await Escaner.aJpeg(fuente, 0.92);
-        p.quad = Escaner.detectar(fuente) || Escaner.COMPLETA;
+        p.quad = completa ? Escaner.COMPLETA : Escaner.detectar(fuente) || Escaner.COMPLETA;
         Object.assign(p, await Escaner.procesar(fuente, p));
         p.miniUrl = URL.createObjectURL(p.mini);
         p.version = 1;
@@ -627,8 +655,152 @@
     const archivos = Array.from(evento.target.files || []);
     evento.target.value = '';
     if (!archivos.length) return;
+    agregarArchivos(archivos, origen);
+  }
+
+  let colaArchivos = Promise.resolve();
+
+  // ---------- PDF adjuntos: cada página se abre como imagen para verla, editarla, borrarla o sumarle otros documentos ----------
+
+  const MAX_PAGINAS = 40;
+  let pdfjs = null;
+
+  /** Carga pdf.js (solo la primera vez que se adjunta un PDF). */
+  function cargarPdfJs() {
+    if (pdfjs) return pdfjs;
+    pdfjs = new Promise((ok, mal) => {
+      if (window.pdfjsLib) { ok(window.pdfjsLib); return; }
+      const s = document.createElement('script');
+      s.src = 'js/vendor/pdfjs/pdf.min.js';
+      s.onload = () => {
+        if (!window.pdfjsLib) { const e = new Error('No se pudo abrir el lector de PDF'); e.sinLector = true; mal(e); return; }
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'js/vendor/pdfjs/pdf.worker.min.js';
+        ok(window.pdfjsLib);
+      };
+      s.onerror = () => { const e = new Error('No se pudo cargar el lector de PDF: revisa la conexión'); e.sinLector = true; mal(e); };
+      document.head.appendChild(s);
+    }).catch(e => { pdfjs = null; throw e; });
+    return pdfjs;
+  }
+
+  /**
+   * Convierte cada página de un PDF en una imagen JPEG de ~4 MP (una boleta larga conserva su ancho legible).
+   * vigente(): false si la captura cambió mientras tanto (se deja de convertir).
+   */
+  async function pdfAImagenes(archivo, cupo, vigente) {
+    const lib = await cargarPdfJs();
+    const datos = new Uint8Array(await archivo.arrayBuffer());
+    let doc;
+    try {
+      doc = await lib.getDocument({ data: datos, isEvalSupported: false, standardFontDataUrl: 'js/vendor/pdfjs/standard_fonts/' }).promise;
+    } catch (e) {
+      throw new Error(e && e.name === 'PasswordException' ? 'El PDF tiene clave: pide una versión sin clave' : 'No se pudo abrir el PDF (puede estar dañado)');
+    }
+    const total = doc.numPages, n = Math.min(total, cupo), salida = [];
+    try {
+      for (let i = 1; i <= n; i++) {
+        if (vigente && !vigente()) break;
+        const pag = await doc.getPage(i), base = pag.getViewport({ scale: 1 });
+        const escala = Math.min(3, Math.sqrt(4.2e6 / (base.width * base.height)), 4000 / Math.max(base.width, base.height));
+        const vp = pag.getViewport({ scale: escala }), c = document.createElement('canvas');
+        try {
+          c.width = Math.round(vp.width);
+          c.height = Math.round(vp.height);
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, c.width, c.height);
+          await pag.render({ canvasContext: ctx, viewport: vp }).promise;
+          const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+          if (!b) throw new Error('El teléfono se quedó sin memoria al abrir la página ' + i + ' del PDF');
+          salida.push(b);
+        } finally {
+          c.width = c.height = 0;
+          pag.cleanup();
+        }
+      }
+    } finally {
+      doc.destroy();
+    }
+    return { paginas: salida, total };
+  }
+
+  /**
+   * Agrega archivos a la captura en curso, en el orden elegido: las imágenes como fotos y los PDF página por página.
+   * Así todo se ve, se edita o se borra igual y se pueden sumar más respaldos antes de guardar.
+   */
+  function agregarArchivos(archivos, origen) {
+    const gen = est.generacion;
+    colaArchivos = colaArchivos.then(() => agregarArchivosAhora(archivos, origen, gen)).catch(e => toast(e.message || 'No se pudieron agregar los archivos', 5000));
+    return colaArchivos;
+  }
+
+  async function agregarArchivosAhora(archivos, origen, gen) {
+    const vigente = () => est.generacion === gen;
+    if (!vigente()) return;
+    const marcas = await Promise.all(archivos.map(esPdf));
+    if (!vigente()) return;
+    // Sin lector de PDF (por ejemplo, sin conexión la primera vez): un PDF solo, sin nada más en curso, se sube tal cual como antes
+    if (archivos.length === 1 && marcas[0] && !est.paginas.length && !est.pdf) {
+      try { await cargarPdfJs(); } catch (e) {
+        if (e.sinLector && vigente()) {
+          if (archivos[0].size > MAX_BYTES) { toast('El PDF supera 20 MB: pide una versión más liviana', 5000); return; }
+          toast('Sin conexión para abrir el PDF: se subirá tal cual, sin vista previa', 6000);
+          usarPdf(archivos[0], archivos[0].name || 'documento.pdf', origen === 'compartido' ? 'compartido' : 'pdf');
+          return;
+        }
+      }
+    }
     if (est.vista !== 'paginas') ir('paginas');
-    archivos.forEach(f => agregarFoto(f, origen));
+    for (let i = 0; i < archivos.length && vigente(); i++) {
+      const f = archivos[i], cupo = MAX_PAGINAS - est.paginas.length;
+      if (cupo <= 0) { toast('Máximo ' + MAX_PAGINAS + ' páginas por registro', 5000); break; }
+      if (!marcas[i]) { agregarFoto(f, origen); continue; }
+      if (f.size > MAX_BYTES) { toast('El PDF supera 20 MB: pide una versión más liviana', 5000); continue; }
+      const nombre = f.name || 'documento.pdf';
+      est.convirtiendo = (est.convirtiendo || 0) + 1;
+      est.convirtiendoNombre = 'Abriendo ' + nombre;
+      pintarPaginas();
+      try {
+        const r = await pdfAImagenes(f, cupo, vigente);
+        if (!vigente()) return;
+        r.paginas.forEach((b, k) => agregarFoto(b, origen, { via: 'pdf', origen, archivo: nombre, pagina: k + 1, total: r.total }, { completa: true }));
+        if (r.total > r.paginas.length) toast('Se agregaron ' + r.paginas.length + ' de ' + r.total + ' páginas (máximo ' + MAX_PAGINAS + ' por registro)', 6000);
+      } catch (e) {
+        if (vigente()) toast((e.message || 'No se pudo abrir el PDF') + ': ' + nombre, 6000);
+      } finally {
+        if (vigente()) { est.convirtiendo = Math.max(0, est.convirtiendo - 1); pintarPaginas(); }
+      }
+    }
+    if (vigente() && !est.paginas.length && !est.convirtiendo && est.vista === 'paginas') { guardarEtapa(null); volverInicio(); }
+  }
+
+  /** El PDF que se subió sin vista previa pasa a páginas (para verlo, cambiarlo o sumarle respaldos). */
+  /** Devuelve true si el PDF quedó en páginas (o no había PDF); false si no se pudo abrir (el PDF sigue tal cual). */
+  async function abrirPdfEnPaginas() {
+    if (!est.pdf) { ir('paginas'); return true; }
+    if (est.convirtiendo > 0) return false;                      // ya se está abriendo (doble toque)
+    const { blob, nombre } = est.pdf, gen = est.generacion;
+    est.convirtiendo = 1;
+    est.convirtiendoNombre = 'Abriendo ' + (nombre || 'PDF');
+    const boton = $('#btnVerAdjuntos');
+    boton.disabled = true;
+    toast('Abriendo ' + (nombre || 'el PDF') + '…', 2500);
+    try {
+      const r = await pdfAImagenes(blob, MAX_PAGINAS, () => est.generacion === gen);
+      if (est.generacion !== gen) return false;
+      est.pdf = null;
+      r.paginas.forEach((b, k) => agregarFoto(b, 'pdf', { via: 'pdf', origen: 'pdf', archivo: nombre, pagina: k + 1, total: r.total }, { completa: true }));
+      if (r.total > r.paginas.length) toast('Se agregaron ' + r.paginas.length + ' de ' + r.total + ' páginas (máximo ' + MAX_PAGINAS + ' por registro)', 6000);
+      est.convirtiendo = 0;
+      ir('paginas');
+      return true;
+    } catch (e) {
+      if (est.generacion === gen) toast((e.message || 'No se pudo abrir el PDF') + '. Se mantiene el PDF tal cual.', 6000);
+      return false;
+    } finally {
+      if (est.generacion === gen) est.convirtiendo = 0;
+      boton.disabled = false;
+    }
   }
 
   /** ¿Es un PDF? Por su tipo o extensión y, si el archivo no dice qué es, por sus primeros bytes ("%PDF-"). */
@@ -652,12 +824,7 @@
     const archivos = Array.from(evento.target.files || []);
     evento.target.value = '';
     if (!archivos.length) return;
-    const { pdfs, imagenes } = await separarArchivos(archivos);
-    if (pdfs.length === 1 && !imagenes.length) { usarPdf(pdfs[0], pdfs[0].name, 'pdf'); return; }
-    if (pdfs.length) toast(imagenes.length ? 'Un PDF se sube solo, sin imágenes: agregué solo las imágenes' : 'Sube un PDF a la vez', 5000);
-    if (!imagenes.length) return;
-    if (est.vista !== 'paginas') ir('paginas');
-    imagenes.forEach(f => agregarFoto(f, 'archivo'));
+    await agregarArchivos(archivos, 'archivo');
   }
 
   function usarPdf(blob, nombre, origen) {
@@ -690,15 +857,24 @@
       b.type = 'button';
       b.className = 'pagina' + (p.procesando ? ' procesando' : '');
       b.setAttribute('aria-label', `Página ${i + 1}: ver como quedará`);
-      b.innerHTML = (p.miniUrl ? `<img src="${p.miniUrl}" alt="">` : '') + `<span class="pagina-num">${i + 1}</span>`;
+      const dePdf = p.captura && p.captura.via === 'pdf';
+      if (dePdf) b.title = (p.captura.archivo || 'PDF') + ' · página ' + p.captura.pagina;
+      b.innerHTML = (p.miniUrl ? `<img src="${p.miniUrl}" alt="">` : '') + `<span class="pagina-num">${i + 1}</span>`
+        + (dePdf ? '<span class="pagina-pdf">PDF</span>' : '');
       b.onclick = () => { if (!p.procesando) abrirVista(p); };
       cont.appendChild(b);
     });
     $('#filaUnir').hidden = est.paginas.length < 2;
     pintarBotonesVista();
-    const ocupado = est.paginas.some(p => p.procesando), n = est.paginas.length;
+    if (est.convirtiendo > 0) {
+      const t = document.createElement('div');
+      t.className = 'pagina procesando pagina-abriendo';
+      t.innerHTML = '<span class="girando"></span><span>' + esc(est.convirtiendoNombre || 'Abriendo PDF') + '…</span>';
+      cont.appendChild(t);
+    }
+    const ocupado = est.paginas.some(p => p.procesando) || est.convirtiendo > 0, n = est.paginas.length;
     $('#btnContinuar').disabled = !n || ocupado;
-    $('#btnContinuar').textContent = ocupado ? 'Procesando…' : `Continuar (${paginasTexto(n)})`;
+    $('#btnContinuar').textContent = est.convirtiendo > 0 ? 'Abriendo PDF…' : ocupado ? 'Procesando…' : `Continuar (${paginasTexto(n)})`;
     pintarTira();
   }
 
@@ -1711,14 +1887,15 @@
   }
 
   async function leerDocumento() {
-    const id = ++est.lecturaId;
+    const id = ++est.lecturaId, claveLeida = clavePaginas();
+    est.leyendoClave = claveLeida;
     est.lectura = null;
     pintarLectura('leyendo');
-    if (!Api.configurada()) { pintarLectura('sin-config'); return; }
+    if (!Api.configurada()) { est.leyendoClave = null; pintarLectura('sin-config'); return; }
     try {
       let datos;
       if (est.pdf) {
-        if (est.pdf.blob.size > 6 * 1048576) { pintarLectura('grande'); return; }
+        if (est.pdf.blob.size > 6 * 1048576) { est.leyendoClave = null; pintarLectura('grande'); return; }
         datos = { pdf: await aBase64(est.pdf.blob) };
       } else {
         // Boleta larga con muchas fotos: el encabezado (RUT, folio, fecha) va arriba y el total abajo
@@ -1731,13 +1908,16 @@
       }
       const r = await Api.llamar('ocr', datos, { espera: 90000 });
       if (id !== est.lecturaId) return;
+      est.leyendoClave = null;
       est.lectura = r;
+      est.lecturaClave = claveLeida;
       aplicarSugeridos(r);
       pintarLectura(r.sugeridos && r.sugeridos.fecha ? 'ok' : 'ok-sin-fecha');
       pintarControlTarjeta();
       revisarMonto();
     } catch (e) {
       if (id !== est.lecturaId) return;
+      est.leyendoClave = null;
       pintarLectura(e.codigo === 'red' ? 'sin-red' : 'error', e.message);
     }
   }
@@ -1898,7 +2078,7 @@
     if (est.edicion) { guardarEdicion(); return; }
     const d = leerFormulario(), error = validar(d);
     if (error) { toast(error); return; }
-    if (est.paginas.some(p => p.procesando)) { toast('Espera a que terminen de procesarse las páginas'); return; }
+    if (est.paginas.some(p => p.procesando) || est.convirtiendo > 0) { toast('Espera a que terminen de procesarse las páginas'); return; }
     const boton = $('#btnGuardar');
     est.guardando = true;
     boton.disabled = true;
@@ -1960,6 +2140,8 @@
 
   /** Cierra la captura guardada. Con conservar, las fotos siguen en memoria (est.ultimo) para poder deshacer y corregir. */
   async function terminarSesion(conservar) {
+    est.generacion = (est.generacion || 0) + 1;
+    est.convirtiendo = 0;
     if (!conservar) est.paginas.forEach(liberar);
     est.paginas = [];
     est.pdf = null;
@@ -3499,27 +3681,17 @@
     history.replaceState(history.state, '', location.pathname);
     if (!lista || !lista.length) return;
     const marcas = await Promise.all(lista.map(a => esPdf({ type: a.tipo || '', name: a.nombre || '', slice: (x, y) => a.blob.slice(x, y) })));
-    const pdfs = lista.filter((_, i) => marcas[i]);
-    const imagenes = lista.filter((a, i) => !marcas[i] && (/^image\//.test(a.tipo) || !a.tipo || /\.(jpe?g|png|webp|gif|bmp|hei[cf])$/i.test(a.nombre || '')));
-    if (pdfs.length === 1 && !imagenes.length) {
-      if (!(await descartarSiHay())) { toast('Se conservó la captura anterior: comparte el PDF de nuevo después', 5000); return; }
-      nuevaCaptura();
-      usarPdf(pdfs[0].blob, pdfs[0].nombre, 'compartido');
-      return;
-    }
-    if (pdfs.length) toast(imagenes.length ? 'Un PDF se comparte solo, sin imágenes: agregué solo las imágenes' : 'Comparte un PDF a la vez', 5000);
-    if (!imagenes.length) {
-      if (lista.length && !pdfs.length) toast('Ese archivo no es una imagen ni un PDF', 5000);
-      return;
-    }
-    if (est.paginas.length) {
-      const agregar = await preguntar('Captura sin terminar', `Tienes ${paginasTexto(est.paginas.length)} sin guardar. ¿Agrego lo compartido a esa captura?`, 'Agregar', 'Empezar de cero');
+    const validos = lista.filter((a, i) => marcas[i] || /^image\//.test(a.tipo) || !a.tipo || /\.(jpe?g|png|webp|gif|bmp|hei[cf])$/i.test(a.nombre || ''));
+    if (!validos.length) { toast('Ese archivo no es una imagen ni un PDF', 5000); return; }
+    if (hayDocumento()) {
+      const agregar = await preguntar('Captura sin terminar', 'Tienes un documento sin guardar. ¿Agrego lo compartido a ese registro?', 'Agregar', 'Empezar de cero');
       if (!agregar) nuevaCaptura();
+      else if (est.pdf && !(await abrirPdfEnPaginas())) { toast('No se pudo sumar a ese PDF: guarda primero ese registro y comparte de nuevo', 6000); return; }
     } else {
       nuevaCaptura();
     }
-    ir('paginas');
-    imagenes.forEach(a => agregarFoto(a.blob, 'compartido'));
+    // El nombre del archivo compartido se conserva (lo usa la página del PDF)
+    await agregarArchivos(validos.map(a => (a.blob.name ? a.blob : new File([a.blob], a.nombre || 'archivo', { type: a.tipo || a.blob.type || '' }))), 'compartido');
   }
 
   // ---------- Instalación en el teléfono ----------
@@ -3586,6 +3758,7 @@
     $('#btnMasArchivo').onclick = () => $('#inMasArchivo').click();
     $('#inMasArchivo').onchange = e => tomarArchivos(e, 'archivo');
     $('#btnContinuar').onclick = entrarDatos;
+    $('#btnVerAdjuntos').onclick = () => { if (est.pdf) abrirPdfEnPaginas(); else { pintarPaginas(); ir('paginas'); } };
     $('#chkUnir').onchange = () => { guardarSesion(); unirPaginas(); };
     $('#btnRevisarTira').onclick = abrirTira;
     $('#tiraModo').onclick = cambiarModoTira;

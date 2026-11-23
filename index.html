@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src https://script.google.com https://script.googleusercontent.com; media-src 'self' blob: mediastream:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' blob: mediastream:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#12181f">
   <meta name="description" content="Escanea boletas y facturas de la caja chica, respáldalas en Drive y regístralas en la planilla.">
@@ -151,7 +151,7 @@
 
     <!-- Páginas capturadas -->
     <section class="vista" id="v-paginas">
-      <p class="ayuda">Toca una página para verla como quedará en el PDF (con zoom); desde ahí la editas o la borras. Boleta larga: toma fotos de cerca, de arriba hacia abajo, repitiendo 4–5 líneas (¼ de la foto) entre una y otra.</p>
+      <p class="ayuda">Aquí están todos los respaldos del registro (fotos, imágenes y cada página de los PDF). Toca una página para verla con zoom, editarla o borrarla, y suma más con Cámara, Galería o Archivo: todo queda en un solo PDF. Boleta larga: toma fotos de cerca, de arriba hacia abajo, repitiendo 4–5 líneas entre una y otra.</p>
       <div class="paginas" id="paginas"></div>
       <label class="interruptor" id="filaUnir" hidden>
         <input type="checkbox" id="chkUnir">
@@ -179,6 +179,13 @@
       <div class="aviso aviso-dorado" id="avisoEdicion" hidden>
         <svg class="ico"><use href="#i-editar"/></svg>
         <span id="textoEdicion">Corrigiendo un registro: los cambios quedan en su bitácora.</span>
+      </div>
+      <div class="adjuntos-datos" id="adjuntosDatos" hidden>
+        <div class="adjuntos-minis" id="adjuntosMinis"></div>
+        <div class="adjuntos-texto">
+          <strong id="adjuntosTitulo">Respaldo</strong>
+          <button type="button" class="btn btn-secundario btn-chico" id="btnVerAdjuntos"><svg class="ico"><use href="#i-archivo"/></svg>Ver, cambiar o agregar</button>
+        </div>
       </div>
       <div class="lectura" id="lectura" hidden></div>
       <div class="frecuentes" id="grupoFrecuentes" hidden>
@@ -529,7 +536,7 @@
 
   <input type="file" id="inCamaraNativa" accept="image/*" capture="environment" hidden>
   <input type="file" id="inGaleria" accept="image/*" multiple hidden>
-  <input type="file" id="inMasArchivo" accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif" multiple hidden>
+  <input type="file" id="inMasArchivo" accept="application/pdf,.pdf,image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif" multiple hidden>
   <input type="file" id="inArchivo" accept="application/pdf,.pdf,image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif" multiple hidden>
   <input type="file" id="inFotoEntrega" accept="image/*" capture="environment" hidden>
 

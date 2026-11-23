@@ -490,3 +490,19 @@ select:disabled { opacity: .75; }
   .intro-red, .intro-escaneo, .intro-ondas, .intro-luz { display: none; }
   .intro.sale { transform: none; }
 }
+
+/* Respaldos adjuntos (1.9.0): marca de página de PDF y resumen en "Datos del gasto" */
+.pagina { position: relative; }
+.pagina-pdf { position: absolute; top: 6px; right: 6px; background: var(--dorado, #c99a3f); color: #12181f; font-size: 10px; font-weight: 700;
+  letter-spacing: .5px; padding: 2px 6px; border-radius: 6px; }
+.adjuntos-datos { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--borde, #e0e0e0);
+  border-radius: 14px; background: var(--blanco, #fff); }
+.adjuntos-minis { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
+.adjuntos-minis img { width: 40px; height: 54px; object-fit: cover; border-radius: 6px; border: 1px solid var(--borde, #e0e0e0); background: #fff; }
+.adjunto-pdf, .adjunto-mas { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 54px; border-radius: 6px;
+  background: var(--dorado, #c99a3f); color: #12181f; font-size: 11px; font-weight: 700; }
+.adjunto-mas { background: var(--fondo, #f1f1f1); color: inherit; }
+.adjuntos-texto { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.adjuntos-texto strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pagina-abriendo { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px;
+  font-size: 12px; text-align: center; color: var(--suave, #5f6b76); cursor: default; }
