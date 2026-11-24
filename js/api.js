@@ -184,6 +184,31 @@ const Demo = (() => {
   const normal = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
   const custodiaPublica = () => custodia.map(c => ({ tarjeta: c.tarjeta, ultimos4: c.ultimos4, titular: c.titular, desde: c.desde, id: c.id, tipo: c.tipo }));
 
+  /** Gastos inventados de los últimos meses, siempre los mismos (sin azar), para mostrar el control. */
+  function controlDemo() {
+    const hoy = new Date(), anio = hoy.getFullYear(), ultimo = hoy.getMonth() + 1, primero = Math.max(1, ultimo - 5), gastos = [];
+    const base = [
+      ['Alimentación equipo', 'ADMVTA-GASVAR-GASADM', 'Supermercado Demo', [['Café', 9800], ['Pan', 7400], ['Fruta', 8200], ['Jugo', 6100], ['Queso', 5300]]],
+      ['Aseo y cafetería', 'ADMVTA-GASVAR-GASADM', 'Distribuidora Demo', [['Detergente', 6900], ['Papel higiénico', 11800], ['Bolsas de basura', 3400]]],
+      ['Insumos de oficina', 'ADMVTA-GASVAR-GASADM', 'Librería Demo', [['Resma de papel', 15900], ['Tóner', 32900]]],
+      ['Materiales y ferretería', 'ADMVTA-GASVAR-GASADM', 'Ferretería Demo', [['Tornillos', 4200], ['Pintura', 21900], ['Ampolleta', 5600]]],
+      ['Movilización y estacionamiento', 'ADMVTA-GASVAR-GASADM', 'Estacionamiento Demo', [['Estacionamiento', 3800]]],
+      ['Tecnología y accesorios', 'nRC-INT-FO', 'Electrónica Demo', [['Cable de red', 48000], ['Conector', 9500]]]
+    ];
+    let n = 0;
+    for (let m = primero; m <= ultimo; m++) {
+      base.forEach((b, i) => {
+        if ((m + i) % 5 === 4) return;                              // no todo se compra todos los meses
+        const factor = 0.7 + ((m * 7 + i * 3) % 9) / 10, lineas = b[3].map(l => [l[0], Math.round(l[1] * factor / 10) * 10, 1, l[0] + ' demo']);
+        n++;
+        gastos.push(['CC-' + anio + '-' + String(100 + n).slice(1).padStart(4, '0'), anio + '-' + String(m).padStart(2, '0') + '-' + String(3 + i * 4).padStart(2, '0'),
+          b[0], b[1], b[2], lineas.reduce((s, l) => s + l[1], 0), 'Compra de demostración', 'Desembolso MP', i === 4 ? null : lineas]);
+      });
+    }
+    return { ok: true, anio, anios: [anio], generado: new Date().toISOString(), gastos, conDetalle: gastos.filter(g => g[8]).length,
+      cecos: { 'ADMVTA-GASVAR-GASADM': 'Gastos de administración', 'nRC-INT-FO': 'Internet fibra óptica' } };
+  }
+
   async function responder(accion, datos) {
     await espera(accion === 'ocr' ? 1600 : accion === 'guardar' ? 1400 : 300);
     switch (accion) {
@@ -239,6 +264,7 @@ const Demo = (() => {
         return { ok: true, id, fila: 4 + correlativo, respaldoUrl: '#', resumenUrl: '#', planillaUrl: '#', controlTarjeta: control, alertas: [] };
       }
       case 'historial': return { ok: true, filas: ultimos.slice(), total: ultimos.length };
+      case 'control': return controlDemo();
       case 'respaldoPdf': {
         const f = buscar(datos.id);
         if (!f || !f.pdfB64) return Promise.reject(new Api.ErrorApi('En la demostración solo se cambian respaldos de registros guardados en esta sesión', 'servidor'));

@@ -64,6 +64,7 @@
       <symbol id="i-ojo" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
       <symbol id="i-siguiente" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
       <symbol id="i-estrella" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.5 6 .8-4.4 4.1 1.1 5.9L12 17l-5.3 2.8 1.1-5.9L3.4 9.8l6-.8z"/></symbol>
+      <symbol id="i-grafico" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></symbol>
       <symbol id="i-instalar" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M12 7v8M8.5 11.5L12 15l3.5-3.5"/></symbol>
     </defs>
   </svg>
@@ -122,6 +123,12 @@
         <button class="btn btn-secundario" id="btnArchivo"><svg class="ico"><use href="#i-archivo"/></svg>Subir archivo</button>
       </div>
 
+      <button class="acceso-control" id="btnControl" type="button">
+        <svg class="ico"><use href="#i-grafico"/></svg>
+        <span><strong>Control de gastos</strong><em>Por categoría, producto y centro de costo · mes a mes</em></span>
+        <svg class="ico"><use href="#i-siguiente"/></svg>
+      </button>
+
       <div class="aviso aviso-oscuro" id="avisoSesion" hidden>
         <span id="textoSesion">Tienes una captura sin terminar.</span>
         <button class="btn-texto" id="btnRetomar">Continuar</button>
@@ -147,6 +154,22 @@
       <p class="ayuda centrada" id="ayudaLista" hidden>Toca un registro para verlo, corregirlo o deshacerlo.</p>
       <button class="btn-texto bloque" id="btnVerMas" hidden>Ver más registros</button>
       <a class="enlace" id="lnkPlanilla" target="_blank" rel="noopener" hidden>Abrir planilla Rendición Caja Chica ›</a>
+    </section>
+
+    <!-- Control de gastos (js/control.js) -->
+    <section class="vista" id="v-control">
+      <div class="ct-filtros" id="ctFiltros" hidden>
+        <div class="ct-seg" id="ctAlcance" role="group" aria-label="Qué gastos ver"></div>
+        <div class="ct-seg" id="ctDim" role="group" aria-label="Ver por"></div>
+        <div class="ct-linea">
+          <div class="ct-seg" id="ctPeriodo" role="group" aria-label="Período"></div>
+          <select id="ctAnio" aria-label="Año" hidden></select>
+          <button class="barra-boton claro" id="ctRefrescar" type="button" aria-label="Actualizar"><svg class="ico"><use href="#i-girar"/></svg></button>
+        </div>
+      </div>
+      <div class="ct-hero" id="ctHero"></div>
+      <div id="ctCuerpo"></div>
+      <p class="ayuda centrada" id="ctPie"></p>
     </section>
 
     <!-- Páginas capturadas -->
@@ -525,6 +548,14 @@
     </div>
   </div>
 
+  <div class="capa capa-control" id="capaControl" role="dialog" aria-modal="true" aria-labelledby="ctDetTitulo" hidden>
+    <header class="ct-det-barra">
+      <button class="barra-boton" id="ctCerrar" type="button" aria-label="Cerrar"><svg class="ico"><use href="#i-volver"/></svg></button>
+      <strong id="ctDetTitulo"></strong>
+    </header>
+    <div id="ctDetCuerpo"></div>
+  </div>
+
   <div class="dialogo-fondo" id="dialogo" hidden>
     <div class="dialogo" role="dialog" aria-modal="true" aria-labelledby="dialogoTitulo">
       <h3 id="dialogoTitulo"></h3>
@@ -551,6 +582,7 @@
   <script src="js/estabilizador.js"></script>
   <script src="js/custodia.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/control.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

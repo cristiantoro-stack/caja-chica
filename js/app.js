@@ -1,11 +1,11 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.9.1';
+  const VERSION = '1.10.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-  const TITULOS = { inicio: 'Caja Chica', paginas: 'Páginas del documento', datos: 'Datos del gasto', listo: 'Resultado', ajustes: 'Ajustes', registro: 'Registro',
+  const TITULOS = { control: 'Control de gastos', inicio: 'Caja Chica', paginas: 'Páginas del documento', datos: 'Datos del gasto', listo: 'Resultado', ajustes: 'Ajustes', registro: 'Registro',
     entrega: 'Entrega de tarjeta', acta: 'Acta de la tarjeta' };
   const GASTOS = ['Desembolso MP', 'Rendición Santander'];
   // Reembolso a un colaborador que pagó con su dinero: el medio es la transferencia a su cuenta, desde MP o Santander
@@ -115,6 +115,7 @@
     window.scrollTo(0, 0);
     if (vista === 'inicio') cargarInicio();
     if (vista === 'ajustes') cargarAjustes();
+    if (vista === 'control') Control.abrir();
     if (vista === 'registro') pintarRegistro();
     if (vista === 'paginas') pintarPaginas();
     if (vista === 'datos') pintarAdjuntosDatos();
@@ -147,6 +148,7 @@
   }
 
   function cerrarCapa(despues) {
+    if (est.capa && est.cerrandoCapa) return;         // doble toque: ya va cerrando (un segundo "atrás" saldría de la pantalla)
     est.trasCerrar = despues || null;
     est.cerrandoCapa = !!est.capa;                     // lo cierra la app (no el "atrás" del teléfono)
     if (est.capa) history.back();
@@ -158,6 +160,7 @@
     if (est.capa === 'editor') ocultarEditor();
     if (est.capa === 'tira') ocultarTira();
     if (est.capa === 'vista') ocultarVista();
+    if (est.capa === 'control') Control.ocultarDetalle();
     est.capa = null;
   }
 
@@ -3814,6 +3817,8 @@
   function enlazar() {
     $('#btnVolver').onclick = () => history.back();
     $('#btnAjustes').onclick = () => ir('ajustes');
+    Control.iniciar({ abrirCapa, cerrarCapa, abrirRegistro, toast });
+    $('#btnControl').onclick = () => ir('control');
     $$('[data-ir]').forEach(b => { b.onclick = () => (b.dataset.ir === 'inicio' ? volverInicio() : ir(b.dataset.ir)); });
 
     const libre = () => Date.now() >= (est.bloqueoToques || 0);
