@@ -655,3 +655,13 @@ select:disabled { opacity: .75; }
 }
 .ct-aviso.ct-ojo span { color: #e9cf93; flex: 1; }
 .ct-col:not([tabindex]) { cursor: default; }
+
+/* Respaldos pendientes en el Control de gastos (1.11.0) */
+.ct-pend { border-left: 4px solid #c98500; padding: 14px 14px 8px; margin-bottom: 18px; }
+.ct-pend-cab { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 6px; }
+.ct-pend-cab .ico { color: #c98500; flex: 0 0 auto; margin-top: 2px; }
+.ct-pend-cab strong { display: block; }
+.ct-pend-cab span { display: block; font-size: .86em; opacity: .8; margin-top: 2px; }
+.ct-pend .lista { margin: 0; }
+.chip.chip-ambar { background: #fdf1d8; color: #8a5a00; }
+.control.respaldo-falta { margin-top: 8px; }

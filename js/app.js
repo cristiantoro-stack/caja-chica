@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.10.0';
+  const VERSION = '1.11.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -1714,7 +1714,7 @@
     $$('.sugerido, .invalido').forEach(el => el.classList.remove('sugerido', 'invalido'));
     $('#fRinde').value = Api.config().nombre || '';
     $('#fMonto').placeholder = '$0';
-    ['#lectura', '#sugMonto', '#controlTarjeta', '#grupoRepresentacion'].forEach(s => { $(s).hidden = true; });
+    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#grupoRepresentacion'].forEach(s => { $(s).hidden = true; });
     $('#rutEstado').textContent = '';
     $('#provEstado').textContent = '';
     $('#cecoEstado').textContent = '';
@@ -2062,7 +2062,33 @@
     nota.hidden = false;
   }
 
+  // Respaldo completo (Cristian, 25-11-2026): la factura o boleta y, si se pagó con Mercado Pago, su comprobante de pago.
+  const MEDIOS_MP = ['Tarjeta MP', 'QR Mercado Pago', 'Transferencia MP'];
+  function faltasRespaldo() {
+    if (est.edicion || est.movimiento !== 'Desembolso MP' || est.reembolso || !hayDocumento()) return [];
+    const faltas = [], medio = $('#fMedio').value, tipo = $('#fTipo').value;
+    if (!/boleta|factura/i.test(tipo || '')) faltas.push('Falta la factura o boleta: el comprobante de pago no la reemplaza. Agrégala como otra página del respaldo.');
+    const l = est.lectura;
+    if (l && MEDIOS_MP.includes(medio)) {
+      const t = l.tarjetas && l.tarjetas['Tarjeta MP'], r = t && t.resultado;
+      // Igual que el servidor: con tarjeta, sus dígitos; si no aparece, el comprobante de Mercado Pago
+      const pago = medio === 'Tarjeta MP' ? r === 'coincide' || (!!l.comprobanteMp && (r === 'no_aparece' || r === 'sin_config')) : !!l.comprobanteMp;
+      if (medio === 'Tarjeta MP' && (r === 'otra' || r === 'posible')) faltas.push('Revisa la tarjeta del comprobante: sin la tarjeta de la empresa verificada, el pago no queda respaldado.');
+      else if (!pago) faltas.push('Falta el comprobante de pago de Mercado Pago: agrégalo como otra página del respaldo.');
+    }
+    return faltas;
+  }
+
+  function pintarControlRespaldo() {
+    const el = $('#controlRespaldo');
+    if (!el) return;
+    const faltas = faltasRespaldo();
+    el.innerHTML = faltas.map(f => `<div class="control revisar respaldo-falta"><svg class="ico"><use href="#i-alerta"/></svg><span>${esc(f)} Si lo guardas así, queda como respaldo pendiente.</span></div>`).join('');
+    el.hidden = !faltas.length;
+  }
+
   function pintarControlTarjeta() {
+    pintarControlRespaldo();
     const el = $('#controlTarjeta'), medio = $('#fMedio').value;
     const t = !est.edicion && /^Tarjeta/.test(medio) && est.lectura && est.lectura.tarjetas && est.lectura.tarjetas[medio];
     if (!t) { el.hidden = true; return; }
@@ -2071,7 +2097,7 @@
       coincide: ['ok', 'i-check', `Tarjeta de la empresa verificada en el documento (${esc(String(t.texto || '').replace(/^✓\s*/, ''))})`],
       otra: ['alerta', 'i-alerta', `El documento muestra otra tarjeta (${esc((t.encontradas || []).map(cuatro).join(', '))})`],
       posible: ['revisar', 'i-alerta', 'Aparecen los dígitos de la tarjeta, pero no junto a la palabra tarjeta: revisa'],
-      no_aparece: ['info', 'i-alerta', 'El documento no muestra la tarjeta (es normal en muchas boletas)'],
+      no_aparece: ['info', 'i-alerta', 'El documento no muestra la tarjeta'],
       sin_config: ['info', 'i-ajustes', 'Ingresa los 4 dígitos de la tarjeta en Ajustes para verificarla']
     };
     const c = casos[t.resultado];
@@ -2252,11 +2278,13 @@
     if (r) {
       const t = String(r.controlTarjeta || '');
       if (t && t !== 'No aplica') {
-        const clase = t[0] === '✓' ? 'ok' : t[0] === '✗' ? 'alerta' : 'revisar';
+        const clase = t[0] === '✓' || t[0] === '✔' ? 'ok' : t[0] === '✗' ? 'alerta' : 'revisar';
         controles.insertAdjacentHTML('beforeend', `<div class="control ${clase}"><span>Control tarjeta: ${esc(t)}</span></div>`);
       }
       (r.alertas || []).forEach(a => controles.insertAdjacentHTML('beforeend',
         `<div class="control revisar"><svg class="ico"><use href="#i-alerta"/></svg><span>${esc(a)}</span></div>`));
+      (r.respaldoPendiente || []).forEach(a => controles.insertAdjacentHTML('beforeend',
+        `<div class="control alerta"><svg class="ico"><use href="#i-alerta"/></svg><span>Respaldo pendiente: ${esc(a)}. Agrégalo desde «Corregir» → «Respaldos».</span></div>`));
       $('#lnkPdf').href = enlaceSeguro(r.respaldoUrl);
       $('#lnkFila').href = enlaceSeguro(r.planillaUrl);
     }
@@ -2323,6 +2351,10 @@
       ['Control tarjeta', f.controlTarjeta], ['Conciliación', f.conciliacion], ['Observaciones', f.observaciones]
     ].filter(p => p[1]);
     $('#rgDatos').innerHTML = filas.map(p => `<dt>${esc(p[0])}</dt><dd>${esc(p[1])}</dd>`).join('');
+    const faltan = !anulado && Array.isArray(f.respaldoPendiente) ? f.respaldoPendiente : [];
+    $('#rgRespaldoAviso').innerHTML = faltan.length ? `<div class="control alerta"><svg class="ico"><use href="#i-alerta"/></svg><span><strong>Respaldo pendiente.</strong> ${
+      esc(faltan.join(' · '))}. Toca «Respaldos» y agrega la página que falta.</span></div>` : '';
+    $('#rgRespaldoAviso').hidden = !faltan.length;
     const pdf = enlaceSeguro(f.respaldoUrl);
     $('#rgPdf').hidden = pdf === '#';
     $('#rgPdf').href = pdf;
@@ -2393,7 +2425,7 @@
     validarRut();
     validarReRut();
     validarCeco();
-    ['#lectura', '#sugMonto', '#controlTarjeta', '#campoRinde', '#grupoFrecuentes'].forEach(s => { $(s).hidden = true; });
+    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#campoRinde', '#grupoFrecuentes'].forEach(s => { $(s).hidden = true; });
     $('#segMovimiento').classList.add('bloqueado');
     $('#provEstado').textContent = '';
     $('#avisoEdicion').hidden = false;
@@ -3959,6 +3991,7 @@
     ['input', 'change', 'click'].forEach(t => $('#v-datos').addEventListener(t, tocarFormulario));
     $('#fCeco').addEventListener('input', validarCeco);
     $('#fMedio').addEventListener('change', pintarControlTarjeta);
+    $('#fTipo').addEventListener('change', pintarControlRespaldo);
     $('#segMovimiento').addEventListener('click', e => {
       const b = e.target.closest('button');
       if (b && !est.edicion) elegirMovimiento(b.dataset.valor);

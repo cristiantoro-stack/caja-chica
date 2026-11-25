@@ -1,4 +1,5 @@
 /* Control de gastos (app 1.10.0): cuánto se gasta por categoría, producto y centro de costo, mes a mes y en el año.
+   Desde 1.11.0 también lista los respaldos pendientes (falta la factura o boleta, o el comprobante de pago de Mercado Pago).
    El servidor entrega los gastos en compacto (acción "control") y aquí se arman las vistas. Sin librerías. */
 const Control = (() => {
   const $ = s => document.querySelector(s);
@@ -12,7 +13,7 @@ const Control = (() => {
   const DIMS = { cat: 'categoría', prod: 'producto', ceco: 'centro de costo' };
   const ALCANCES = { oficina: 'Gastos de oficina', proyectos: 'Proyectos y servicios', todo: 'Todos los gastos' };
 
-  let ganchos = {}, D = null, cargando = false, error = null, detalle = null, verTodos = false, animar = true, volverA = null, focoPrevio = null;
+  let ganchos = {}, D = null, cargando = false, error = null, detalle = null, verTodos = false, verPendientes = false, animar = true, volverA = null, focoPrevio = null;
   const E = { alcance: 'oficina', dim: 'cat', periodo: 'mes', anio: null, mes: null };
 
   // ---------- Formato ----------
@@ -38,7 +39,8 @@ const Control = (() => {
       gastos: (Array.isArray(r.gastos) ? r.gastos : []).filter(g => Array.isArray(g) && /^\d{4}-\d{2}-\d{2}/.test(String(g[1]))).map(g => ({
         id: String(g[0]), fecha: String(g[1]).slice(0, 10), mes: String(g[1]).slice(0, 7), cat: String(g[2] || 'Sin categoría'), ceco: String(g[3] || '') || SIN_CECO,
         prov: String(g[4] || ''), monto: Number(g[5]) || 0, det: String(g[6] || ''), mov: String(g[7] || ''),
-        lineas: Array.isArray(g[8]) && g[8].length ? g[8].map(l => [String(l[0]), Number(l[1]) || 0, l[2], String(l[3] || '')]) : null }))
+        lineas: Array.isArray(g[8]) && g[8].length ? g[8].map(l => [String(l[0]), Number(l[1]) || 0, l[2], String(l[3] || '')]) : null,
+        pend: Array.isArray(g[9]) ? g[9].map(String).filter(Boolean) : [] }))
     };
   }
   const esOficina = g => /^ADM/i.test(g.ceco);
@@ -359,7 +361,7 @@ const Control = (() => {
     const valor = x => (esMes ? x.meses[E.mes] || 0 : x.total), total = esMes ? C.totalMes[E.mes] || 0 : C.totalAnio;
     const filas = C.orden.filter(x => valor(x) > 0 || (esMes && previo && x.meses[previo])).sort((a, b) => valor(b) - valor(a) || b.total - a.total);
     const tope = Math.max(1, ...filas.map(valor)), limite = verTodos ? filas.length : 8;
-    let s = `<div class="seccion-titulo"><h2>${esMes ? esc(mayus(nombreMes(E.mes))) : 'Año ' + E.anio} · por ${esc(DIMS[E.dim])}</h2></div>`;
+    let s = pendientes() + `<div class="seccion-titulo"><h2>${esMes ? esc(mayus(nombreMes(E.mes))) : 'Año ' + E.anio} · por ${esc(DIMS[E.dim])}</h2></div>`;
     if (!filas.length) s += '<div class="ct-tarjeta ct-nada">Sin gastos en este período</div>';
     else {
       s += '<ul class="ct-ranking">' + filas.slice(0, limite).map((x, n) => {
@@ -379,8 +381,34 @@ const Control = (() => {
     s += matriz(C);
     cuerpo.innerHTML = s;
     cuerpo.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => abrirDetalle(b.dataset.k); });
+    cuerpo.querySelectorAll('[data-pend]').forEach(b => {
+      b.onclick = () => {
+        const g = D.gastos.find(z => z.id === b.dataset.pend);
+        if (g && ganchos.abrirRegistro) ganchos.abrirRegistro({ id: g.id, fecha: g.fecha, proveedor: g.prov, detalle: g.det, monto: g.monto, categoria: g.cat, ceco: g.ceco, movimiento: g.mov });
+      };
+    });
+    const vp = $('#ctVerPendientes');
+    if (vp) vp.onclick = () => { verPendientes = !verPendientes; animar = false; pintar(); };
     const todos = $('#ctVerTodos');
     if (todos) todos.onclick = () => { verTodos = !verTodos; animar = false; pintar(); };
+  }
+
+  /**
+   * Respaldos pendientes del año (todos los gastos, sin importar el filtro Oficina/Proyectos): la factura o boleta y,
+   * si se pagó con Mercado Pago, su comprobante de pago. Al agregar la página que falta, sale solo de la lista (las marcas a mano
+   * de A&F, como facturas que no suman el monto, las quita quien las puso).
+   */
+  function pendientes() {
+    const g = D.gastos.filter(x => delAnio(x) && x.pend.length).sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+    if (!g.length) return '';
+    const total = g.reduce((s, x) => s + x.monto, 0), limite = verPendientes ? g.length : 5;
+    return `<div class="ct-tarjeta ct-pend">
+      <div class="ct-pend-cab"><svg class="ico"><use href="#i-alerta"/></svg><div><strong>${g.length === 1 ? '1 respaldo pendiente' : g.length + ' respaldos pendientes'} · ${clp(total)}</strong>
+        <span>Cada gasto va con su factura o boleta y, si se pagó con Mercado Pago, con su comprobante de pago. Toca uno y usa «Respaldos» para agregar la página que falta.</span></div></div>
+      <ul class="lista">${g.slice(0, limite).map(x => `<li><button type="button" class="fila-registro" data-pend="${esc(x.id)}">
+        <span class="lista-prov">${esc(x.prov || x.det || x.id)}</span><span class="lista-monto">${clp(x.monto)}</span>
+        <span class="lista-sub">${esc(x.fecha.slice(8, 10) + '-' + x.fecha.slice(5, 7))} · ${esc(x.id)} · ${esc(x.pend.join(' · '))}</span><span></span></button></li>`).join('')}</ul>
+      ${g.length > 5 ? `<button type="button" class="btn-texto bloque" id="ctVerPendientes">${verPendientes ? 'Ver menos' : 'Ver los ' + g.length}</button>` : ''}</div>`;
   }
 
   /** Tabla mes a mes (también es la vista de tabla del gráfico): intensidad = monto dentro de la tabla. */
@@ -466,7 +494,7 @@ const Control = (() => {
       <ul class="lista ct-docs">${listaDocs.slice(0, 60).map(d => `<li><button type="button" class="fila-registro" data-id="${esc(d.g.id)}">
         <span class="lista-prov">${esc(d.g.prov || d.g.det || d.g.id)}</span><span class="lista-monto">${clp(d.m)}</span>
         <span class="lista-sub">${esc(d.g.fecha.slice(8, 10) + '-' + d.g.fecha.slice(5, 7))} · ${esc(d.g.id)} · ${esc(d.lineas.length ? d.lineas.map(l => l[3] || l[0]).join(', ') : d.g.det)}</span>
-        ${d.m !== d.g.monto ? `<span class="chip">de ${clp(d.g.monto)}</span>` : '<span></span>'}</button></li>`).join('')}</ul></div>`;
+        ${d.m !== d.g.monto ? `<span class="chip">de ${clp(d.g.monto)}</span>` : d.g.pend.length ? '<span class="chip chip-ambar">Respaldo pendiente</span>' : '<span></span>'}</button></li>`).join('')}</ul></div>`;
     $('#ctDetCuerpo').querySelectorAll('[data-id]').forEach(b => {
       b.onclick = () => {
         const g = D.gastos.find(z => z.id === b.dataset.id);

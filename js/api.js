@@ -202,7 +202,8 @@ const Demo = (() => {
         const factor = 0.7 + ((m * 7 + i * 3) % 9) / 10, lineas = b[3].map(l => [l[0], Math.round(l[1] * factor / 10) * 10, 1, l[0] + ' demo']);
         n++;
         gastos.push(['CC-' + anio + '-' + String(100 + n).slice(1).padStart(4, '0'), anio + '-' + String(m).padStart(2, '0') + '-' + String(3 + i * 4).padStart(2, '0'),
-          b[0], b[1], b[2], lineas.reduce((s, l) => s + l[1], 0), 'Compra de demostración', 'Desembolso MP', i === 4 ? null : lineas]);
+          b[0], b[1], b[2], lineas.reduce((s, l) => s + l[1], 0), 'Compra de demostración', 'Desembolso MP', i === 4 ? null : lineas,
+          n % 9 === 2 ? ['Falta el comprobante de pago de Mercado Pago'] : n % 13 === 5 ? ['Falta la factura o boleta (el comprobante de pago no la reemplaza)'] : []]);
       });
     }
     return { ok: true, anio, anios: [anio], generado: new Date().toISOString(), gastos, conDetalle: gastos.filter(g => g[8]).length,
