@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.11.0';
+  const VERSION = '1.12.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -2347,7 +2347,7 @@
       .filter(Boolean).join(' · ');
     const filas = [
       ['Fecha', fechaCorta(f.fecha)], ['Documento', [f.tipoDoc, f.numero].filter(Boolean).join(' N° ')], ['RUT', f.rut],
-      ['Detalle', f.detalle], ['Categoría', f.categoria], ['CeCo', f.ceco], ['Medio de pago', f.medio],
+      ['Detalle', f.detalle], ['Categoría', f.categoria], ['CeCo', f.ceco], ['Medio de pago', f.medio], ['Pago en cartola', f.pagoCartola],
       ['Control tarjeta', f.controlTarjeta], ['Conciliación', f.conciliacion], ['Observaciones', f.observaciones]
     ].filter(p => p[1]);
     $('#rgDatos').innerHTML = filas.map(p => `<dt>${esc(p[0])}</dt><dd>${esc(p[1])}</dd>`).join('');

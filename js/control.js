@@ -135,7 +135,7 @@ const Control = (() => {
     cargando = true; error = null;
     if (!D) pintar();
     try {
-      const r = await Api.llamar('control', {}, { espera: 60000 });
+      const r = await Api.llamar('control', avisar ? { refrescar: true } : {}, { espera: 60000 });
       try { localStorage.setItem(CLAVE, JSON.stringify(r)); } catch (e) { /* sin espacio */ }
       const antes = D && D.generado;
       const nuevo = normalizar(r), anterior = D;
@@ -404,7 +404,7 @@ const Control = (() => {
     const total = g.reduce((s, x) => s + x.monto, 0), limite = verPendientes ? g.length : 5;
     return `<div class="ct-tarjeta ct-pend">
       <div class="ct-pend-cab"><svg class="ico"><use href="#i-alerta"/></svg><div><strong>${g.length === 1 ? '1 respaldo pendiente' : g.length + ' respaldos pendientes'} · ${clp(total)}</strong>
-        <span>Cada gasto va con su factura o boleta y, si se pagó con Mercado Pago, con su comprobante de pago. Toca uno y usa «Respaldos» para agregar la página que falta.</span></div></div>
+        <span>Cada gasto va con su factura o boleta y, si se pagó con Mercado Pago, con su comprobante de pago (o su cargo en la cartola, ya asociado por Conciliación). Toca uno y usa «Respaldos» para agregar la página que falta.</span></div></div>
       <ul class="lista">${g.slice(0, limite).map(x => `<li><button type="button" class="fila-registro" data-pend="${esc(x.id)}">
         <span class="lista-prov">${esc(x.prov || x.det || x.id)}</span><span class="lista-monto">${clp(x.monto)}</span>
         <span class="lista-sub">${esc(x.fecha.slice(8, 10) + '-' + x.fecha.slice(5, 7))} · ${esc(x.id)} · ${esc(x.pend.join(' · '))}</span><span></span></button></li>`).join('')}</ul>
