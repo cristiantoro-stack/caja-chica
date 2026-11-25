@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.12.0';
+  const VERSION = '1.12.1';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -2066,6 +2066,8 @@
   const MEDIOS_MP = ['Tarjeta MP', 'QR Mercado Pago', 'Transferencia MP'];
   function faltasRespaldo() {
     if (est.edicion || est.movimiento !== 'Desembolso MP' || est.reembolso || !hayDocumento()) return [];
+    const fecha = $('#fFecha').value;
+    if (fecha && fecha < '2026-11-01') return [];          // misma fecha que CONFIG.RESPALDO_DESDE (backend/Config.js): si cambia allá, cambiarla aquí
     const faltas = [], medio = $('#fMedio').value, tipo = $('#fTipo').value;
     if (!/boleta|factura/i.test(tipo || '')) faltas.push('Falta la factura o boleta: el comprobante de pago no la reemplaza. Agrégala como otra página del respaldo.');
     const l = est.lectura;
