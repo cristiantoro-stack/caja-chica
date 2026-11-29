@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.13.1';
+  const VERSION = '1.14.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -1942,7 +1942,7 @@
     $$('.sugerido, .invalido').forEach(el => el.classList.remove('sugerido', 'invalido'));
     $('#fRinde').value = Api.config().nombre || '';
     $('#fMonto').placeholder = '$0';
-    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#grupoRepresentacion'].forEach(s => { $(s).hidden = true; });
+    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#controlReceptor', '#grupoRepresentacion'].forEach(s => { $(s).hidden = true; });
     $('#rutEstado').textContent = '';
     $('#provEstado').textContent = '';
     $('#cecoEstado').textContent = '';
@@ -2309,7 +2309,28 @@
     return faltas;
   }
 
+  /** Factura a nombre de Telconsulting (78.083.138-3)? Igual que el control de la tarjeta (pedido de Cristian, 29-11-2026). */
+  function pintarControlReceptor() {
+    const el = $('#controlReceptor');
+    if (!el) return;
+    const r = !est.edicion && /factura|nota de cr/i.test($('#fTipo').value) && est.lectura && est.lectura.receptor;
+    if (!r) { el.hidden = true; return; }
+    const casos = {
+      coincide: ['ok', 'i-check', 'Factura a nombre de Telconsulting (78.083.138-3)'],
+      nombre: ['info', 'i-alerta', 'La factura dice Servicios de Telecomunicaciones, pero el RUT no se leyó bien: revísalo'],
+      posible: ['revisar', 'i-alerta', `El RUT del comprador se lee ${esc(r.rut)}: revisa que sea Telconsulting (78.083.138-3)`],
+      otro: ['alerta', 'i-alerta', `<strong>Esta factura es para otro RUT (${esc(r.rut)})</strong>, no para Telconsulting (78.083.138-3). Revísala antes de guardar`],
+      no_aparece: ['revisar', 'i-alerta', 'No se ve el RUT de Telconsulting (78.083.138-3) en la factura: revisa que sea de la empresa']
+    };
+    const c = casos[r.resultado];
+    if (!c) { el.hidden = true; return; }
+    el.className = 'control ' + c[0];
+    el.innerHTML = `<svg class="ico"><use href="#${c[1]}"/></svg><span>${c[2]}</span>`;
+    el.hidden = false;
+  }
+
   function pintarControlRespaldo() {
+    pintarControlReceptor();
     const el = $('#controlRespaldo');
     if (!el) return;
     const faltas = faltasRespaldo();
@@ -2655,7 +2676,7 @@
     validarRut();
     validarReRut();
     validarCeco();
-    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#campoRinde', '#grupoFrecuentes'].forEach(s => { $(s).hidden = true; });
+    ['#lectura', '#sugMonto', '#controlTarjeta', '#controlRespaldo', '#controlReceptor', '#campoRinde', '#grupoFrecuentes'].forEach(s => { $(s).hidden = true; });
     $('#segMovimiento').classList.add('bloqueado');
     $('#provEstado').textContent = '';
     $('#avisoEdicion').hidden = false;
