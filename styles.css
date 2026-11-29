@@ -677,3 +677,10 @@ body.ordenando { overscroll-behavior: contain; }
 .vista-orden { display: flex; gap: 8px; margin-top: 8px; }
 .vista-orden .btn-mini { background: transparent; color: var(--dorado); border: 1px solid rgba(201,154,63,.55); font-weight: 600; }
 .vista-orden .btn-mini:disabled { opacity: .35; }
+
+/* Zoom de la cámara con dos dedos (1.13.1): la página no hace zoom y los botones no se esconden */
+.capa-camara { touch-action: none; overscroll-behavior: contain; }
+.capa-camara video { transform-origin: 50% 50%; }
+.zoom-camara { position: absolute; left: 50%; bottom: calc(180px + var(--abajo)); transform: translateX(-50%); z-index: 2;
+  min-width: 56px; height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid rgba(201,154,63,.7);
+  background: rgba(0,0,0,.55); color: var(--dorado); font-weight: 700; font-size: 14px; }

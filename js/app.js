@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.13.0';
+  const VERSION = '1.13.1';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -1298,6 +1298,7 @@
       captura = 'ImageCapture' in window ? new ImageCapture(pista) : null;
       const cap = pista.getCapabilities ? pista.getCapabilities() : {};
       camara = { destino, cap, oscuro: false };
+      prepararZoomCamara(cap);
       linterna = false;
       $('#btnFlash').hidden = !cap.torch;
       $('#btnFlash').classList.remove('activo', 'sugerido');
@@ -1328,6 +1329,7 @@
     relojCamara = null;
     Estabilizador.escucharGiro(false);
     $('#video').srcObject = null;
+    reiniciarZoomCamara();
     $('#capaCamara').hidden = true;
     $('#btnDisparar').classList.remove('ocupado', 'quieto', 'movido');
     ['#contador', '#btnCerrarCamara', '#btnCamaraTelefono'].forEach(b => { $(b).disabled = false; });
@@ -1366,6 +1368,7 @@
 
   /** Tocar la imagen enfoca y mide la luz en ese punto (si la cámara lo permite). */
   function enfocarEn(e) {
+    if (zoomCam.recien) return;                         // el toque que cierra un pellizco no enfoca
     const c = camara, v = $('#video');
     if (!flujo || !c || !v.videoWidth) return;
     // El video se muestra recortado para llenar la pantalla (object-fit: cover): se pasa el toque a coordenadas del cuadro
@@ -1390,6 +1393,108 @@
     } else {
       pista.applyConstraints({ advanced: [punto] }).catch(() => {});
     }
+  }
+
+  // ---------- Zoom de la cámara con dos dedos (pedido de Cristian, 29-11-2026) ----------
+  // Antes, el pellizco agrandaba toda la pantalla y escondía los botones. Ahora la capa de la cámara no deja hacer zoom a la página
+  // (touch-action: none) y el pellizco acerca la cámara: con zoom óptico/digital del teléfono si lo ofrece (cap.zoom); si no, se
+  // agranda el video y la foto se recorta a lo que se ve en pantalla.
+  const zoomCam = { z: 1, min: 1, max: 4, hw: false, dedos: new Map(), d0: 0, z0: 1, recien: false, pendiente: null };
+
+  function prepararZoomCamara(cap) {
+    const zc = cap && cap.zoom;
+    zoomCam.hw = !!(zc && zc.max > (zc.min || 1));
+    zoomCam.min = zoomCam.hw ? Math.max(1, zc.min || 1) : 1;
+    zoomCam.max = zoomCam.hw ? Math.min(zc.max, 10) : 4;
+    zoomCam.dedos.clear();
+    zoomCam.avisado = false;
+    fijarZoomCamara(zoomCam.min, true);
+  }
+
+  function reiniciarZoomCamara() {
+    if (zoomCam.pendiente) cancelAnimationFrame(zoomCam.pendiente);
+    zoomCam.pendiente = null;
+    zoomCam.dedos.clear();
+    zoomCam.z = 1;
+    $('#video').style.transform = '';
+    $('#zoomCamara').hidden = true;
+  }
+
+  function fijarZoomCamara(z, inmediato) {
+    z = Math.min(zoomCam.max, Math.max(zoomCam.min, z));
+    zoomCam.z = z;
+    const pastilla = $('#zoomCamara');
+    pastilla.textContent = z.toFixed(1).replace('.', ',') + '×';
+    pastilla.hidden = z <= zoomCam.min + 0.04;
+    if (!zoomCam.hw) { $('#video').style.transform = z > 1.001 ? 'scale(' + z + ')' : ''; return; }
+    // Zoom del teléfono: como mucho un pedido por cuadro de pantalla
+    if (zoomCam.pendiente && !inmediato) return;
+    const aplicar = () => {
+      zoomCam.pendiente = null;
+      if (flujo) flujo.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: zoomCam.z }] }).catch(() => {
+        if (!zoomCam.hw) return;
+        zoomCam.hw = false; zoomCam.min = 1; zoomCam.max = 4;
+        fijarZoomCamara(zoomCam.z, true);               // el teléfono no lo aceptó: zoom por imagen
+      });
+    };
+    if (inmediato) aplicar(); else zoomCam.pendiente = requestAnimationFrame(aplicar);
+  }
+
+  const distancia = () => { const p = [...zoomCam.dedos.values()]; return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); };
+
+  function iniciarZoomCamara() {
+    const capa = $('#capaCamara'), sobreVideo = e => e.target === $('#video') || e.target === capa || e.target.closest('.marco');
+    capa.addEventListener('pointerdown', e => {
+      if (!flujo || e.pointerType === 'mouse' || !sobreVideo(e)) return;
+      zoomCam.dedos.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (zoomCam.dedos.size === 2) { zoomCam.d0 = distancia(); zoomCam.z0 = zoomCam.z; }
+    });
+    capa.addEventListener('pointermove', e => {
+      if (!zoomCam.dedos.has(e.pointerId)) return;
+      zoomCam.dedos.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (zoomCam.dedos.size === 2 && zoomCam.d0 > 0) {
+        zoomCam.recien = true;
+        // Boleta larga: todas las fotos de la serie con el mismo zoom, si no la unión no calza
+        if (est.modoCamara === 'tramos' && est.paginas.length && !(camara && camara.destino === 'acta')) {
+          if (!zoomCam.avisado) { toast('En boleta larga el zoom queda fijo entre fotos'); zoomCam.avisado = true; }
+          return;
+        }
+        fijarZoomCamara(zoomCam.z0 * distancia() / zoomCam.d0);
+      }
+    });
+    const soltar = e => {
+      if (!zoomCam.dedos.delete(e.pointerId)) return;
+      if (zoomCam.dedos.size < 2) zoomCam.d0 = 0;
+      else if (zoomCam.dedos.size === 2) { zoomCam.d0 = distancia(); zoomCam.z0 = zoomCam.z; }
+      if (!zoomCam.dedos.size && zoomCam.recien) {
+        fijarZoomCamara(zoomCam.z, true);
+        setTimeout(() => { zoomCam.recien = false; }, 350);
+      }
+    };
+    capa.addEventListener('pointerup', soltar);
+    capa.addEventListener('pointercancel', soltar);
+    // Nada de zoom de la página sobre la cámara (Chrome respeta touch-action; Safari usa gesturestart)
+    capa.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+    capa.addEventListener('gesturestart', e => e.preventDefault());
+    $('#zoomCamara').onclick = () => fijarZoomCamara(zoomCam.min, true);
+  }
+
+  /** Zoom sin apoyo del teléfono: la foto se recorta a la parte del video que se ve en pantalla (centro, 1/z). */
+  async function recortarZoom(blob) {
+    if (zoomCam.hw || zoomCam.z <= 1.001) return blob;
+    const v = $('#video'), r = v.getBoundingClientRect(), z = zoomCam.z;
+    const ancho0 = r.width / z, alto0 = r.height / z;               // la caja del video sin la escala
+    const k = Math.max(ancho0 / v.videoWidth, alto0 / v.videoHeight);  // object-fit: cover
+    const fx = Math.min(1, ancho0 / (v.videoWidth * k) / z), fy = Math.min(1, alto0 / (v.videoHeight * k) / z);
+    const bmp = await createImageBitmap(blob);
+    const w = Math.round(bmp.width * fx), h = Math.round(bmp.height * fy);
+    const lienzo = document.createElement('canvas');
+    lienzo.width = w; lienzo.height = h;
+    lienzo.getContext('2d').drawImage(bmp, Math.round((bmp.width - w) / 2), Math.round((bmp.height - h) / 2), w, h, 0, 0, w, h);
+    if (bmp.close) bmp.close();
+    const salida = await Escaner.aJpeg(lienzo, 0.92);
+    lienzo.width = lienzo.height = 0;
+    return salida;
   }
 
   /** Foto completa del teléfono (lenta: en Android tarda 1–2 s). Acotada a ~12 MP para no agotar la memoria. */
@@ -1436,7 +1541,7 @@
       if (camara !== c) return;                         // se cerró la cámara mientras tanto
       let blob = null, via = 'cuadro', nitidez = mejor ? mejor.nitidez : null;
       // Video de baja resolución: la foto completa trae más detalle; se usa salvo que haya salido más borrosa que el mejor cuadro
-      if (captura && !c.fotoLenta && v.videoWidth * v.videoHeight < VIDEO_BAJO) {
+      if (captura && !c.fotoLenta && v.videoWidth * v.videoHeight < VIDEO_BAJO && !(zoomCam.z > zoomCam.min + 0.04)) {
         pintarAyudaCamara('foto');
         const t0 = performance.now(), foto = await fotoDeCaptura();
         if (!foto || performance.now() - t0 > 4000) c.fotoLenta = (c.lentas = (c.lentas || 0) + 1) >= 2;   // dos veces: solo cuadros
@@ -1451,6 +1556,7 @@
         if (!mejor) throw new Error('No se pudo tomar la foto: intenta de nuevo');
         blob = await Escaner.aJpeg(mejor.lienzo, 0.92);
       }
+      blob = await recortarZoom(blob);                  // zoom sin apoyo del teléfono: lo que se ve en pantalla
       // El destello y la vibración van recién ahora: antes de esto, moverse arruinaba la foto
       const d = $('#destello');
       d.classList.remove('activo');
@@ -4045,6 +4151,7 @@
     $('#btnDisparar').onclick = disparar;
     $('#btnCamaraTelefono').onclick = usarCamaraTelefono;
     $('#video').addEventListener('click', enfocarEn);
+    iniciarZoomCamara();
     $('#btnCerrarCamara').onclick = () => cerrarCapa(camara && camara.destino === 'acta' ? null : est.paginas.length ? 'paginas' : null);
     $('#btnListoCamara').onclick = () => cerrarCapa('paginas');
     $('#contador').onclick = () => { if (est.paginas.length) cerrarCapa('paginas'); };
