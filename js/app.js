@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.12.1';
+  const VERSION = '1.13.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -936,12 +936,14 @@
       b.setAttribute('aria-label', `Página ${i + 1}: ver como quedará`);
       const dePdf = p.captura && p.captura.via === 'pdf';
       if (dePdf) b.title = (p.captura.archivo || 'PDF') + ' · página ' + p.captura.pagina;
-      b.innerHTML = (p.miniUrl ? `<img src="${p.miniUrl}" alt="">` : '') + `<span class="pagina-num">${i + 1}</span>`
+      b.innerHTML = (p.miniUrl ? `<img src="${p.miniUrl}" alt="" draggable="false">` : '') + `<span class="pagina-num">${i + 1}</span>`
         + (dePdf ? '<span class="pagina-pdf">PDF</span>' : '');
-      b.onclick = () => { if (!p.procesando && !est.guardando) abrirVista(p); };
+      b.dataset.i = i;
+      b.onclick = () => { if (orden.recienSoltado) return; if (!p.procesando && !est.guardando) abrirVista(p); };
       cont.appendChild(b);
     });
     $('#filaUnir').hidden = est.paginas.length < 2;
+    $('#ayudaOrden').hidden = est.paginas.length < 2 || !!est.pdf;
     pintarBotonesVista();
     if (est.convirtiendo > 0) {
       const t = document.createElement('div');
@@ -958,6 +960,122 @@
     $('#btnContinuar').textContent = est.guardando && rz ? 'Guardando respaldo…' : est.convirtiendo > 0 ? 'Abriendo PDF…' : ocupado ? 'Procesando…'
       : rz ? `Guardar respaldos de ${rz.id} (${paginasTexto(n)})` : `Continuar (${paginasTexto(n)})`;
     pintarTira();
+  }
+
+  // ---------- Cambiar el orden de las páginas: mantener el dedo sobre una foto y arrastrarla (pedido de Cristian, 29-11-2026) ----------
+
+  const orden = { timer: null, item: null, fantasma: null, x0: 0, y0: 0, dx: 0, dy: 0, activo: false, recienSoltado: false, id: null };
+
+  function puedeOrdenar() {
+    return est.paginas.length > 1 && !est.guardando && !est.convirtiendo && !est.paginas.some(p => p.procesando);
+  }
+
+  function cancelarOrden() {
+    const estabaActivo = orden.activo;
+    clearTimeout(orden.timer);
+    orden.timer = null;
+    if (orden.fantasma) orden.fantasma.remove();
+    if (orden.item) orden.item.classList.remove('arrastrando');
+    document.body.classList.remove('ordenando');
+    Object.assign(orden, { item: null, fantasma: null, activo: false, id: null });
+    if (estabaActivo && est.vista === 'paginas') pintarPaginas();   // el DOM pudo quedar reordenado: vuelve al orden real
+  }
+
+  function empezarOrden() {
+    const b = orden.item;
+    if (!b || !b.isConnected || !puedeOrdenar()) { cancelarOrden(); return; }
+    const r = b.getBoundingClientRect();
+    orden.activo = true;
+    orden.dx = orden.x0 - r.left; orden.dy = orden.y0 - r.top;
+    const f = b.cloneNode(true);
+    f.className = 'pagina pagina-fantasma';
+    f.removeAttribute('data-i');
+    Object.assign(f.style, { width: r.width + 'px', height: r.height + 'px', left: r.left + 'px', top: r.top + 'px' });
+    document.body.appendChild(f);
+    orden.fantasma = f;
+    b.classList.add('arrastrando');
+    document.body.classList.add('ordenando');
+    try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { /* sin vibración */ }
+  }
+
+  function moverOrden(x, y) {
+    const f = orden.fantasma, cont = $('#paginas');
+    if (!orden.item.isConnected) { cancelarOrden(); return; }   // la lista se re-pintó durante el arrastre
+    f.style.left = (x - orden.dx) + 'px';
+    f.style.top = (y - orden.dy) + 'px';
+    // ¿Sobre qué foto está el dedo? Se corre el hueco a esa posición
+    const sobre = [...cont.querySelectorAll('.pagina[data-i]')].find(el => {
+      if (el === orden.item) return false;
+      const r = el.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    });
+    if (!sobre) return;
+    const hermanos = [...cont.querySelectorAll('.pagina[data-i]')];
+    const desde = hermanos.indexOf(orden.item), hasta = hermanos.indexOf(sobre);
+    cont.insertBefore(orden.item, hasta > desde ? sobre.nextSibling : sobre);
+  }
+
+  function soltarOrden() {
+    const cont = $('#paginas');
+    if (!orden.item || !orden.item.isConnected) { cancelarOrden(); return; }
+    const nuevo = [...cont.querySelectorAll('.pagina[data-i]')].map(el => est.paginas[Number(el.dataset.i)]);
+    const cambio = nuevo.length === est.paginas.length && nuevo.every(Boolean) && nuevo.some((p, i) => p !== est.paginas[i]);
+    cancelarOrden();
+    orden.recienSoltado = true;                       // el "click" que sigue al soltar no abre la vista
+    setTimeout(() => { orden.recienSoltado = false; }, 350);
+    if (cambio) aplicarOrden(nuevo);
+    pintarPaginas();
+  }
+
+  function aplicarOrden(nuevo) {
+    est.paginas = nuevo;
+    olvidarLectura();                                  // el texto leído sigue el orden de las páginas
+    guardarSesion();
+    unirPaginas();
+    toast('Orden de las páginas actualizado');
+  }
+
+  /** Alternativa sin arrastre (vista de la página): paso -1 = antes, +1 = después. */
+  function moverPaginaVista(paso) {
+    const p = vistaPagina, i = est.paginas.indexOf(p), j = i + paso;
+    if (!p || i < 0 || j < 0 || j >= est.paginas.length || !puedeOrdenar()) return;
+    const nuevo = est.paginas.slice();
+    nuevo.splice(i, 1);
+    nuevo.splice(j, 0, p);
+    aplicarOrden(nuevo);
+    pintarPaginas();
+    mostrarEnVista(p);
+  }
+
+  function iniciarOrden() {
+    const cont = $('#paginas');
+    cont.addEventListener('pointerdown', e => {
+      const b = e.target.closest('.pagina[data-i]');
+      if (orden.activo || !e.isPrimary) return;          // un segundo dedo no inicia ni corta el arrastre
+      if (!b || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (!puedeOrdenar()) { if (est.paginas.length > 1 && est.paginas.some(p => p.procesando)) toast('Espera a que terminen de procesarse las fotos'); return; }
+      cancelarOrden();
+      Object.assign(orden, { item: b, x0: e.clientX, y0: e.clientY, id: e.pointerId });
+      orden.timer = setTimeout(empezarOrden, 380);     // mantener presionado ~0,4 s
+    });
+    window.addEventListener('pointermove', e => {
+      if (!orden.item || e.pointerId !== orden.id) return;
+      if (!orden.activo) {                             // se movió antes de tiempo: es un desplazamiento, no un arrastre
+        if (Math.hypot(e.clientX - orden.x0, e.clientY - orden.y0) > 10) cancelarOrden();
+        return;
+      }
+      e.preventDefault();
+      moverOrden(e.clientX, e.clientY);
+    }, { passive: false });
+    window.addEventListener('pointerup', e => {
+      if (!orden.item || e.pointerId !== orden.id) return;
+      if (orden.activo) soltarOrden(); else cancelarOrden();
+    });
+    window.addEventListener('pointercancel', e => { if (orden.item && e.pointerId === orden.id) cancelarOrden(); });
+    // Mientras se arrastra, el dedo no desplaza la pantalla
+    cont.addEventListener('touchmove', e => { if (orden.activo) e.preventDefault(); }, { passive: false });
+    // Sin el menú de "guardar imagen" de Android al mantener presionada la foto
+    cont.addEventListener('contextmenu', e => { if (e.target.closest('.pagina')) e.preventDefault(); });
   }
 
   // ---------- Boleta larga: fotos de cerca unidas en una sola imagen ----------
@@ -1502,6 +1620,10 @@
     if (est.capa !== 'vista' || !vistaPagina) return;
     const i = est.paginas.indexOf(vistaPagina), lista = q => !!(q && q.salida && !q.procesando);
     $('#vistaAnterior').disabled = !lista(est.paginas[i - 1]);
+    const n = est.paginas.length, ordenable = n > 1 && !est.pdf;
+    $('#vistaOrden').hidden = !ordenable;
+    $('#vistaMoverAntes').disabled = i <= 0 || !puedeOrdenar();
+    $('#vistaMoverDespues').disabled = i >= n - 1 || !puedeOrdenar();
     $('#vistaSiguiente').disabled = !lista(est.paginas[i + 1]);
   }
 
@@ -3962,7 +4084,10 @@
       if (ed.previa) { ocultarPreviaEditor(); verEdicion(); }        // en la vista previa, B/N ↔ color se ve al tiro
     };
     // Vista previa de una página
+    iniciarOrden();
     $('#vistaAnterior').onclick = () => moverVista(-1);
+    $('#vistaMoverAntes').onclick = () => moverPaginaVista(-1);
+    $('#vistaMoverDespues').onclick = () => moverPaginaVista(1);
     $('#vistaSiguiente').onclick = () => moverVista(1);
     $('#vistaListo').onclick = () => cerrarCapa();
     $('#vistaBorrar').onclick = borrarDesdeVista;

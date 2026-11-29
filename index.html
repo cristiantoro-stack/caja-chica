@@ -180,6 +180,7 @@
       </div>
       <p class="ayuda">Aquí están todos los respaldos del registro (fotos, imágenes y cada página de los PDF). Toca una página para verla con zoom, editarla o borrarla, y suma más con Cámara, Galería o Archivo: todo queda en un solo PDF. Boleta larga: toma fotos de cerca, de arriba hacia abajo, repitiendo 4–5 líneas entre una y otra.</p>
       <div class="paginas" id="paginas"></div>
+      <p class="ayuda ayuda-orden" id="ayudaOrden" hidden>Para cambiar el orden, mantén el dedo sobre una foto y arrástrala a su lugar (o ábrela y usa «Mover antes / después»).</p>
       <label class="interruptor" id="filaUnir" hidden>
         <input type="checkbox" id="chkUnir">
         <span class="interruptor-pista"></span>
@@ -517,7 +518,11 @@
 
   <!-- Vista previa de una página: como quedará en el PDF. Zoom con dos dedos, arrastrar y doble toque -->
   <div class="capa capa-vista" id="capaVista" role="dialog" aria-modal="true" aria-labelledby="vistaTitulo" hidden>
-    <div class="tira-arriba"><strong id="vistaTitulo">Página 1</strong><span>Así queda en el PDF · pellizca para hacer zoom</span></div>
+    <div class="tira-arriba"><strong id="vistaTitulo">Página 1</strong><span>Así queda en el PDF · pellizca para hacer zoom</span>
+      <div class="vista-orden" id="vistaOrden" hidden>
+        <button type="button" class="btn-mini" id="vistaMoverAntes" aria-label="Mover esta página una posición antes">◀ Mover antes</button>
+        <button type="button" class="btn-mini" id="vistaMoverDespues" aria-label="Mover esta página una posición después">Mover después ▶</button>
+      </div></div>
     <div class="previa vista-lienzo" id="vistaLienzo"><img id="vistaImg" alt="Página como quedará en el PDF" draggable="false"></div>
     <div class="editor-barra vista-barra">
       <button id="vistaAnterior"><svg class="ico"><use href="#i-volver"/></svg>Anterior</button>

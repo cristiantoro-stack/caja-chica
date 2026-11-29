@@ -665,3 +665,15 @@ select:disabled { opacity: .75; }
 .ct-pend .lista { margin: 0; }
 .chip.chip-ambar { background: #fdf1d8; color: #8a5a00; }
 .control.respaldo-falta { margin-top: 8px; }
+
+/* Cambiar el orden de las páginas arrastrando (1.13.0) */
+.paginas .pagina { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: pan-y; }
+.paginas .pagina img { -webkit-user-drag: none; pointer-events: none; }
+.pagina.arrastrando { opacity: .25; outline: 2px dashed var(--dorado); outline-offset: -2px; }
+.pagina-fantasma { position: fixed; z-index: 60; pointer-events: none; transform: scale(1.06); box-shadow: 0 12px 28px rgba(0,0,0,.35);
+  outline: 2px solid var(--dorado); transition: transform .12s ease; }
+body.ordenando { overscroll-behavior: contain; }
+.ayuda-orden { margin: -6px 0 12px; }
+.vista-orden { display: flex; gap: 8px; margin-top: 8px; }
+.vista-orden .btn-mini { background: transparent; color: var(--dorado); border: 1px solid rgba(201,154,63,.55); font-weight: 600; }
+.vista-orden .btn-mini:disabled { opacity: .35; }
