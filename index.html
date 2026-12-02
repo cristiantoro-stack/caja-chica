@@ -56,6 +56,7 @@
       <symbol id="i-editar" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
       <symbol id="i-deshacer" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
       <symbol id="i-tira" viewBox="0 0 24 24"><path d="M7 2.5h10v19l-2.5-1.5-2.5 1.5-2.5-1.5L7 21.5z"/><path d="M10 7h4M10 10.5h4M10 14h4"/></symbol>
+      <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4.5" y="3" width="15" height="15" rx="2.5"/><path d="M4.5 11h15M8 21v-3M16 21v-3"/><circle cx="8.5" cy="14.5" r=".8"/><circle cx="15.5" cy="14.5" r=".8"/></symbol>
       <symbol id="i-tarjeta" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6 15h4"/></symbol>
       <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM14 18.5v1.5M18.5 14H20"/></symbol>
       <symbol id="i-ubicacion" viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></symbol>
@@ -106,14 +107,8 @@
         <div class="tablero-nota" id="kpiReembolsos" hidden></div>
       </div>
 
-      <div class="custodia" id="custodia">
-        <svg class="ico"><use href="#i-tarjeta"/></svg>
-        <div class="custodia-texto">
-          <strong id="custodiaTarjeta">Tarjeta Mercado Pago</strong>
-          <span id="custodiaTitular">Sin entregas registradas</span>
-        </div>
-        <button class="btn btn-secundario btn-chico" id="btnEntrega">Entregar</button>
-      </div>
+      <!-- Una fila por tarjeta (Mercado Pago, Bip!): quién la tiene, devolución atrasada, pendientes y su botón Entregar/Recibir -->
+      <div class="custodias" id="custodias" aria-label="Tarjetas de la empresa"></div>
 
       <button class="btn btn-principal btn-grande" id="btnEscanear">
         <svg class="ico"><use href="#i-camara"/></svg>Escanear documento
@@ -348,10 +343,11 @@
       </div>
 
       <h2 class="seccion">1 · Tarjeta</h2>
-      <button class="btn btn-secundario" id="btnLeerQr"><svg class="ico"><use href="#i-qr"/></svg>Escanear el QR de la tarjeta</button>
-      <div class="campos-2 con-margen">
-        <label class="campo">Últimos 4 dígitos<input id="eUltimos4" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off"></label>
-        <div class="campo"><span class="campo-etiqueta">QR</span><small class="qr-estado" id="eQrEstado">Sin escanear</small></div>
+      <div class="chips chips-tarjetas" id="eTarjetas" role="radiogroup" aria-label="Tarjeta"></div>
+      <label class="campo" id="campoUltimos4">Últimos 4 dígitos de la tarjeta Mercado Pago<input id="eUltimos4" inputmode="numeric" maxlength="4" placeholder="1234" autocomplete="off"></label>
+      <div class="qr-linea" id="campoQr">
+        <button type="button" class="btn-texto" id="btnLeerQr"><svg class="ico"><use href="#i-qr"/></svg>Escanear su QR (opcional)</button>
+        <small class="qr-estado" id="eQrEstado">Sin escanear</small>
       </div>
 
       <h2 class="seccion">2 · Quién entrega y quién recibe</h2>
@@ -372,14 +368,13 @@
           <label class="campo">RUT<input id="eRecibeRut" maxlength="14" placeholder="12.345.678-9" autocomplete="off"><small id="eRecibeRutEstado"></small></label>
           <label class="campo">Cargo o área<input id="eRecibeCargo" maxlength="120" autocomplete="off"></label>
         </div>
-        <label class="campo">Correo (opcional)<input id="eRecibeCorreo" type="email" inputmode="email" maxlength="120" autocomplete="off"></label>
       </div>
 
       <h2 class="seccion">3 · Lugar, momento y condiciones</h2>
       <div class="control info" id="eUbicacion"><svg class="ico"><use href="#i-ubicacion"/></svg><span id="eUbicacionTexto">Buscando la ubicación…</span><button type="button" class="btn-texto" id="btnReubicar" hidden>Reintentar</button></div>
-      <label class="campo">Lugar<input id="eLugar" maxlength="300" placeholder="Ej: oficina Granaderos, obra Colbún" autocomplete="off"></label>
+      <label class="campo">Lugar<input id="eLugar" maxlength="300" placeholder="Vacío = la dirección del GPS" autocomplete="off"></label>
       <div class="campos-2">
-        <label class="campo">Saldo de la tarjeta<input id="eSaldo" inputmode="numeric" maxlength="14" placeholder="$0" autocomplete="off"></label>
+        <label class="campo"><span id="eSaldoTitulo">Saldo (opcional)</span><input id="eSaldo" inputmode="numeric" maxlength="14" placeholder="$0" autocomplete="off"></label>
         <label class="campo" id="campoDevolucion">Devolución prevista<input id="eDevolucionPrevista" type="date"></label>
       </div>
       <label class="campo" id="campoUso">Uso autorizado<textarea id="eMotivo" rows="2" maxlength="600" placeholder="Ej: gastos de terreno del proyecto Colbún"></textarea></label>
@@ -399,11 +394,7 @@
         <div class="firma-cabeza"><span id="eFirmaRecibeTitulo">Firma de quien recibe</span><button type="button" class="btn-texto" data-borrar="recibe">Borrar</button></div>
         <canvas id="firmaRecibe" aria-label="Firma de quien recibe"></canvas>
       </div>
-      <label class="interruptor">
-        <input type="checkbox" id="eConforme">
-        <span class="interruptor-pista"></span>
-        <span>Ambos leímos la declaración y estamos conformes</span>
-      </label>
+      <p class="ayuda">Al firmar, ambos aceptan la declaración. La hora del acta queda fija con la segunda firma.</p>
       <div class="pie"><button class="btn btn-principal" id="btnRegistrarEntrega">Registrar entrega</button></div>
     </section>
 
@@ -436,12 +427,18 @@
         <label class="campo">RUT<input id="aRut" placeholder="12.345.678-9"></label>
         <label class="campo">Cargo<input id="aCargo" placeholder="Ej: Administración y Finanzas"></label>
       </div>
-      <h2 class="seccion">Control de tarjeta</h2>
-      <p class="ayuda">Solo los últimos 4 dígitos. La app los busca en cada boleta para confirmar que se pagó con la tarjeta de la empresa.</p>
+      <h2 class="seccion">Tarjetas</h2>
+      <p class="ayuda">De la Mercado Pago y la Santander, solo los últimos 4 dígitos: la app los busca en cada boleta para confirmar que se pagó con la tarjeta de la empresa.</p>
       <div class="campos-2">
         <label class="campo">Tarjeta Mercado Pago<input id="aTarjetaMP" inputmode="numeric" maxlength="4" placeholder="Últimos 4"></label>
         <label class="campo">Tarjeta Santander<input id="aTarjetaSan" inputmode="numeric" maxlength="4" placeholder="Opcional"></label>
       </div>
+      <div class="gestion" id="gestionTarjetas"></div>
+      <div class="fila-botones">
+        <button type="button" class="btn btn-secundario" id="btnAgregarBip">+ Agregar Bip!</button>
+        <button type="button" class="btn btn-secundario" id="btnLeerBip"><svg class="ico"><use href="#i-camara"/></svg>Leer número</button>
+      </div>
+      <input type="file" id="inFotoBip" accept="image/*" capture="environment" hidden>
       <h2 class="seccion">Categorías y rendiciones frecuentes</h2>
       <p class="ayuda">Lo que agregues queda en la planilla para todos. Una rendición frecuente se crea en "Datos del gasto" con <strong>+ Nueva</strong> (copia lo que ya llenaste) o después de guardar un gasto.</p>
       <div class="gestion" id="gestionCategorias"></div>

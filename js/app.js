@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.14.0';
+  const VERSION = '1.16.1';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -34,7 +34,8 @@
     listoActual: null,
     entrega: null,        // acta en curso: { tipo, qr, ubicacion, foto, fotoUrl, idCliente, enviando, descartar }
     custodia: [],         // en poder de quién está cada tarjeta (lo informa el servidor)
-    huellasQr: {},        // huella del QR de la tarjeta → últimos 4 dígitos
+    tarjetasLista: [],    // tarjetas de la empresa con acta: Mercado Pago (MP-8091) y Bip! (BIP-5678)
+    huellasQr: {},        // huella del QR de la tarjeta → ID de la tarjeta (MP-8091)
     personas: [], plantillas: [], proveedores: [],   // para llenar en un toque (los entrega el servidor en config)
     plantilla: null,      // rendición frecuente aplicada a la captura en curso
     plantillaSugerida: null, verTodasPlantillas: false,
@@ -2867,7 +2868,7 @@
   // ---------- Entrega y devolución de la tarjeta: acta con momento, lugar y firma de ambos ----------
 
   const IDS_ENTREGA = ['eUltimos4', 'eEntregaNombre', 'eEntregaRut', 'eEntregaCargo', 'eRecibeNombre', 'eRecibeRut', 'eRecibeCargo',
-    'eRecibeCorreo', 'eLugar', 'eSaldo', 'eDevolucionPrevista', 'eMotivo'];
+    'eLugar', 'eSaldo', 'eDevolucionPrevista', 'eMotivo'];
   // Campos que aparecen en la declaración: si cambian después de firmar, hay que volver a firmar
   const IDS_DECLARACION = ['eUltimos4', 'eEntregaNombre', 'eEntregaRut', 'eRecibeNombre', 'eRecibeRut', 'eLugar', 'eSaldo', 'eDevolucionPrevista', 'eMotivo'];
   const valor = id => document.getElementById(id).value.trim();
@@ -2884,38 +2885,119 @@
     guardarLocal('huellasQr', est.huellasQr);
   }
 
-  /** La tarjeta MP de la empresa (la configurada en Ajustes) y quién la tiene ahora. */
-  function custodiaActual() {
-    const mp = String((est.tarjetas && est.tarjetas.mp) || '').replace(/\D/g, '');
-    return est.custodia.find(c => c.ultimos4 === mp) || est.custodia[0] || null;
+  // Cada tarjeta tiene un ID (MP-8091, BIP-<número completo>): una Bip! puede terminar igual que la MP. Servidor < 1.16.0: solo 4 dígitos (MP).
+  const idDe = c => (c && (c.tarjetaId || (c.ultimos4 ? 'MP-' + c.ultimos4 : ''))) || '';
+  const idDeActa = p => (p.tarjeta.id || (p.tarjeta.tipo === 'Bip!' ? 'BIP-' + soloDigitos(p.tarjeta.numero) : 'MP-' + p.tarjeta.ultimos4));
+  const idDeHuella = h => { const v = String(est.huellasQr[h] || ''); return /^\d{4}$/.test(v) ? 'MP-' + v : v; };
+  const etiquetaTarjeta = t => (t.tipo === 'Bip!' ? `Bip! N° ${t.numero || t.ultimos4}` : `Mercado Pago ****${t.ultimos4}`);
+  const esBip = t => !!t && t.tipo === 'Bip!';
+  const rutTexto = r => ((r && rutInfo(r)) || {}).texto || '';
+
+  function usarTarjetas(lista) {
+    if (!Array.isArray(lista)) return;
+    est.tarjetasLista = lista.filter(t => t && t.id);
+    guardarLocal('tarjetasLista', est.tarjetasLista);
   }
 
-  /** Quién tiene la tarjeta según el servidor; un acta guardada en el teléfono y aún sin enviar manda (queda "pendiente de envío"). */
+  /** Tarjetas activas de la empresa (lista del servidor). Con un servidor anterior a 1.16.0: la MP de Ajustes. */
+  function tarjetasActivas() {
+    const lista = est.tarjetasLista || [];
+    if (lista.length) return lista.filter(t => t.activa !== false);
+    const mp = soloDigitos(est.tarjetas && est.tarjetas.mp);
+    return mp.length === 4 ? [{ id: 'MP-' + mp, tipo: 'Mercado Pago', numero: '', ultimos4: mp, activa: true }] : [];
+  }
+
+  const tarjetaPorId = id => tarjetasActivas().find(t => t.id === id) || (est.tarjetasLista || []).find(t => t.id === id) || null;
+  const copiaTarjeta = t => (t ? { id: t.id, tipo: t.tipo || 'Mercado Pago', numero: t.numero || '', ultimos4: t.ultimos4 } : null);
+
+  /** Acta de esa tarjeta guardada en el teléfono y aún sin enviar (la más reciente): manda sobre lo que dice el servidor. */
+  function actaPendiente(id) {
+    return (est.actasPendientes || []).filter(p => p.tarjeta && idDeActa(p) === id)
+      .sort((a, b) => String(a.momento).localeCompare(String(b.momento))).pop() || null;
+  }
+
+  /** Quién tiene la tarjeta: { nombre, rut, pendiente, c } (nombre vacío si nadie la ha recibido). */
+  function titularDe(id) {
+    const p = actaPendiente(id);
+    if (p) return { nombre: p.recibe.nombre, rut: p.recibe.rut || '', pendiente: true, c: null };
+    const c = est.custodia.find(x => idDe(x) === id);
+    return c ? { nombre: c.titular, rut: c.rut || '', pendiente: false, c } : { nombre: '', rut: '', pendiente: false, c: null };
+  }
+
+  /** "Cristian Toro" calza con "Cristian Gustavo Toro Mancilla" (nombre y apellido contenidos en el nombre completo). */
+  function nombresCalzan(a, b) {
+    const limpio = s => normalNombre(s).replace(/[^A-Z0-9Ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const x = limpio(a), y = limpio(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    const px = x.split(' '), py = y.split(' '), corto = px.length <= py.length ? px : py, largo = corto === px ? py : px;
+    return corto.length >= 2 && corto.every(w => largo.includes(w));
+  }
+
+  /** ¿Es quien usa la app? Por RUT (el de Ajustes o el de la base Personas); si falta alguno, por el nombre. */
+  function esYo(nombre, rut) {
+    const yo = yoCompleto(), mio = rutTexto(yo.rut), suyo = rutTexto(rut) || rutTexto((buscarPersona(nombre) || {}).rut);
+    if (mio && suyo) return mio === suyo;
+    return nombresCalzan(nombre, yo.nombre);
+  }
+
+  /** Si la tarjeta la tiene otra persona, lo natural es recibirla (devolución); si no, entregarla. */
+  function tipoSugerido(id) {
+    const t = titularDe(id);
+    return t.nombre && !esYo(t.nombre, t.rut) ? 'Devolución' : 'Entrega';
+  }
+
+  /**
+   * Inicio: una fila por tarjeta activa (y por la que, sin estar en la lista, siga en manos de alguien), con su titular,
+   * la devolución prevista (en rojo si está atrasada), los cortes de la cadena por aclarar y su botón Entregar/Recibir.
+   * Un acta guardada en el teléfono y aún sin enviar manda ("pendiente de envío").
+   */
   function pintarCustodia(lista, pendientes) {
     est.custodia = Array.isArray(lista) ? lista : [];
     guardarLocal('custodia', est.custodia);
     if (pendientes) est.actasPendientes = pendientes;
-    const c = custodiaActual(), mp = String((est.tarjetas && est.tarjetas.mp) || '').replace(/\D/g, '');
-    const u4 = (c && c.ultimos4) || mp;
-    const pendiente = (est.actasPendientes || []).filter(p => p.tarjeta && p.tarjeta.ultimos4 === u4)
-      .sort((a, b) => String(a.momento).localeCompare(String(b.momento))).pop();
-    $('#custodiaTarjeta').textContent = u4 ? `Tarjeta MP ****${u4}` : 'Tarjeta Mercado Pago';
-    $('#custodiaTitular').textContent = pendiente ? `En poder de ${pendiente.recibe.nombre} (acta pendiente de envío)`
-      : c ? `En poder de ${c.titular} desde ${fechaHoraCorta(c.desde)}` : 'Sin entregas registradas';
-    $('#btnEntrega').textContent = tipoSugerido() === 'Devolución' ? 'Recibir' : 'Entregar';
+    const filas = tarjetasActivas().map(t => ({ id: t.id, t }));
+    est.custodia.forEach(c => {
+      const id = idDe(c);
+      if (id && c.tipo === 'Entrega' && !filas.some(f => f.id === id)) {
+        filas.push({ id, t: { id, tipo: c.tipoTarjeta || 'Mercado Pago', numero: soloDigitos(c.tarjeta), ultimos4: c.ultimos4 } });
+      }
+    });
+    if (!filas.length) filas.push({ id: '', t: null });
+    $('#custodias').innerHTML = filas.map(({ id, t }) => {
+      const tit = titularDe(id), c = tit.c;
+      let texto = 'Sin entregas registradas', estado = '', pend = '';
+      if (tit.pendiente) texto = `En poder de ${tit.nombre} (acta pendiente de envío)`;
+      else if (c) {
+        texto = `En poder de ${c.titular} desde ${fechaHoraCorta(c.desde)}`;
+        if (c.devolucionPrevista) {
+          estado = c.atrasada || c.devolucionPrevista < hoyISO()
+            ? `<span class="custodia-estado atrasada">Devolución atrasada · prevista el ${esc(fechaCorta(c.devolucionPrevista))}</span>`
+            : `<span class="custodia-estado">Devolución prevista el ${esc(fechaCorta(c.devolucionPrevista))}</span>`;
+        }
+        pend = (c.pendientes || []).map(p => `<span class="custodia-pendiente">${esc(p.texto)}`
+          + `<button type="button" class="btn-texto" data-aclarar="${esc(p.acta)}">Aclarar</button></span>`).join('');
+      }
+      return `<div class="custodia" data-tarjeta="${esc(id)}"><svg class="ico"><use href="#${esBip(t) ? 'i-bus' : 'i-tarjeta'}"/></svg>`
+        + `<div class="custodia-texto"><strong>${esc(t ? etiquetaTarjeta(t) : 'Tarjeta Mercado Pago')}</strong>`
+        + `<span class="custodia-titular">${esc(texto)}</span>${estado}${pend}</div>`
+        + `<button type="button" class="btn btn-secundario btn-chico" data-entregar="${esc(id)}">${tipoSugerido(id) === 'Devolución' ? 'Recibir' : 'Entregar'}</button></div>`;
+    }).join('');
   }
 
-  /** Si la tarjeta la tiene otra persona, lo natural es recibirla (devolución); si no, entregarla. */
-  function titularActual() {
-    const c = custodiaActual(), u4 = c ? c.ultimos4 : '';
-    const pendiente = (est.actasPendientes || []).filter(p => p.tarjeta && (!u4 || p.tarjeta.ultimos4 === u4))
-      .sort((a, b) => String(a.momento).localeCompare(String(b.momento))).pop();
-    return pendiente ? pendiente.recibe.nombre : c ? c.titular : '';
-  }
-
-  function tipoSugerido() {
-    const t = titularActual();
-    return t && !mismoNombre(t, Api.config().nombre) ? 'Devolución' : 'Entrega';
+  /** Corte de la cadena (alguien entregó la tarjeta sin que quien la tenía la devolviera): A&F cuenta qué pasó. */
+  async function aclararCorte(id) {
+    if (est.vista !== 'inicio' || Date.now() < (est.bloqueoToques || 0)) return;
+    const nota = await preguntar('Aclarar la custodia', `Cuenta qué pasó con la tarjeta. Queda escrito en la planilla, en el acta ${id}.`,
+      'Guardar', 'Cancelar', { placeholder: 'Ej: Juan la devolvió el 24-11 sin acta' });
+    if (!nota) return;
+    try {
+      const r = await Api.llamar('aclararEntrega', { id, nota, por: yoCompleto().nombre || 'App' });
+      if (r.custodia) pintarCustodia(r.custodia);
+      toast('Quedó aclarado ✓');
+    } catch (e) {
+      toast(e.codigo === 'red' ? 'Sin conexión: para aclararlo necesitas internet' : e.message, 6000);
+    }
   }
 
   function prepararFirmas() {
@@ -2924,6 +3006,12 @@
         const caja = f.canvas.closest('.firma');
         caja.classList.toggle('firmada', f.valida());
         caja.classList.remove('invalido');
+        // Firmar es aceptar la declaración: la hora del acta queda fija con la segunda firma (y se suelta si se borra una)
+        const e = est.entrega;
+        if (e && firmas && firmas.entrega && firmas.recibe) {
+          const ambas = firmas.entrega.valida() && firmas.recibe.valida();
+          if (ambas !== !!e.momentoLeido) { e.momentoLeido = ambas ? new Date().toISOString() : null; pintarDeclaracion(); }
+        }
         if (est.entrega && f.trazos.length) tocarEntrega();
       };
       firmas = { entrega: new Custodia.Firma($('#firmaEntrega'), alCambiar), recibe: new Custodia.Firma($('#firmaRecibe'), alCambiar) };
@@ -2952,8 +3040,8 @@
     IDS_ENTREGA.forEach(id => { campos[id] = document.getElementById(id).value; });
     const autos = IDS_ENTREGA.filter(id => document.getElementById(id).dataset.auto === '1');
     const datos = {
-      tipo: e.tipo, idCliente: e.idCliente, qr: e.qr, ubicacion: e.ubicacion, foto: e.foto || null, campos, autos,
-      conforme: $('#eConforme').checked, momentoLeido: e.momentoLeido || null,
+      tipo: e.tipo, idCliente: e.idCliente, tarjeta: e.tarjeta || null, qr: e.qr, ubicacion: e.ubicacion, foto: e.foto || null, campos, autos,
+      momentoLeido: e.momentoLeido || null,
       firmas: firmas ? { entrega: firmas.entrega.datos(), recibe: firmas.recibe.datos() } : null, guardado: new Date().toISOString()
     };
     try { await DB.guardar('sesion', 'acta', datos); } catch (err) { /* sin espacio: el acta sigue en pantalla */ }
@@ -2974,8 +3062,8 @@
     if (b) $('#textoActa').textContent = `Tienes un acta de ${b.tipo === 'Devolución' ? 'devolución' : 'entrega'} sin terminar.`;
   }
 
-  /** Botón Entregar/Recibir: si hay un acta a medio llenar, se ofrece seguirla. */
-  async function pedirEntrega() {
+  /** Botón Entregar/Recibir de una tarjeta: si hay un acta a medio llenar, se ofrece seguirla. */
+  async function pedirEntrega(id) {
     if (est.vista !== 'inicio' || Date.now() < (est.bloqueoToques || 0)) return;
     const b = await leerBorrador();
     if (b) {
@@ -2983,43 +3071,59 @@
       if (seguir) { abrirEntrega(b.tipo, b); return; }
       borrarBorrador();
     }
-    abrirEntrega(tipoSugerido());
+    abrirEntrega(tipoSugerido(id), null, id);
   }
 
-  function abrirEntrega(tipo, borrador) {
+  function abrirEntrega(tipo, borrador, idTarjeta) {
     if (est.vista !== 'inicio') return;
     soltarEntrega();
     $('#avisoActa').hidden = true;
     const b = borrador || null;
-    est.entrega = { tipo, qr: b ? b.qr : null, ubicacion: b ? b.ubicacion : null, foto: null, fotoUrl: null, fotoProceso: null,
-      idCliente: b ? b.idCliente : nuevoIdCliente(), enviando: false, tocado: !!b, momentoLeido: b ? b.momentoLeido : null };
+    // Un borrador de otro día no conserva la hora, las firmas ni la ubicación de ese momento: se firma de nuevo
+    const otroDia = !!(b && b.guardado && fechaLocal(b.guardado) !== hoyISO());
+    est.entrega = { tipo, tarjeta: b ? copiaTarjeta(b.tarjeta) : null, qr: b ? b.qr : null, ubicacion: b && !otroDia ? b.ubicacion : null,
+      foto: null, fotoUrl: null, fotoProceso: null, idCliente: b ? b.idCliente : nuevoIdCliente(), enviando: false, tocado: !!b,
+      momentoLeido: b && !otroDia ? b.momentoLeido : null };
     IDS_ENTREGA.forEach(id => { document.getElementById(id).value = b && b.campos ? b.campos[id] || '' : ''; });
+    // Borrador de la app anterior (sin tarjeta guardada): la MP con esos 4 dígitos
+    if (b && !est.entrega.tarjeta && soloDigitos(b.campos && b.campos.eUltimos4).length === 4) {
+      const u4 = soloDigitos(b.campos.eUltimos4);
+      est.entrega.tarjeta = copiaTarjeta(tarjetaPorId('MP-' + u4) || { id: 'MP-' + u4, tipo: 'Mercado Pago', ultimos4: u4 });
+    }
     $$('#v-entrega .invalido').forEach(el => el.classList.remove('invalido'));
     $('#eEntregaRutEstado').textContent = $('#eRecibeRutEstado').textContent = '';
-    $('#eConforme').checked = !!(b && b.conforme);
     $('#eFotoMini').hidden = true;
     $('#eFotoTexto').textContent = 'Foto del momento (opcional)';
     if (b && b.foto) mostrarFotoEntrega(b.foto);
     IDS_ENTREGA.forEach(id => { document.getElementById(id).dataset.auto = b && (b.autos || []).includes(id) ? '1' : ''; });
     if (!b) {
-      const yo = yoCompleto(), c = custodiaActual(), mp = String((est.tarjetas && est.tarjetas.mp) || '').replace(/\D/g, '');
-      $('#eUltimos4').value = (c && c.ultimos4) || mp || '';
+      const yo = yoCompleto(), t = tarjetaPorId(idTarjeta) || tarjetasActivas()[0] || null;
+      est.entrega.tarjeta = copiaTarjeta(t);
+      $('#eUltimos4').value = t && !esBip(t) ? t.ultimos4 : '';
+      // El lugar de la última acta (casi siempre la oficina); vacío = la dirección del GPS
+      $('#eLugar').value = leerLocal('ultimoLugar') || '';
       // Datos propuestos (de Ajustes o de la base de personas): elegir a otra persona los reemplaza
       const persona = (pre, p) => {
         [['Nombre', p.nombre], ['Rut', p.rut], ['Cargo', p.cargo]].forEach(([k, v]) => { const el = $(`#e${pre}${k}`); el.value = v || ''; el.dataset.auto = v ? '1' : ''; });
       };
-      if (tipo === 'Devolución') { const t = titularActual(); persona('Entrega', buscarPersona(t) || { nombre: t }); persona('Recibe', yo); }
-      else persona('Entrega', yo);
+      if (tipo === 'Devolución') {
+        // Quien la tiene devuelve: su nombre y RUT como quedaron en el acta (la base completa el cargo)
+        const ti = titularDe(t ? t.id : ''), base = buscarPersona(ti.nombre) || personaPorRut(ti.rut) || {};
+        persona('Entrega', { nombre: ti.nombre || base.nombre, rut: ti.rut || base.rut, cargo: base.cargo });
+        persona('Recibe', yo);
+      } else persona('Entrega', yo);
     }
     pintarQrEstado(b && b.qr ? 'QR leído ✓' : 'Sin escanear', b && b.qr ? 'ok' : '');
+    pintarTarjetasActa();
     pintarTipoEntrega();
     ir('entrega');
     requestAnimationFrame(() => {
       prepararFirmas();
-      if (b && b.firmas) { firmas.entrega.cargar(b.firmas.entrega); firmas.recibe.cargar(b.firmas.recibe); }
+      if (b && b.firmas && !otroDia) { firmas.entrega.cargar(b.firmas.entrega); firmas.recibe.cargar(b.firmas.recibe); }
       else { firmas.entrega.borrar(); firmas.recibe.borrar(); }
       pintarDeclaracion();
     });
+    if (otroDia) toast('Esa acta quedó de otro día: firmen de nuevo (la hora y el lugar son los de ahora)', 6000);
     relojDeclaracion = setInterval(pintarDeclaracion, 5000);    // la hora visible avanza con el reloj hasta que ambos confirman
     pintarUbicacion();
     if (!b || !b.ubicacion || b.ubicacion.error) buscarUbicacion();
@@ -3031,6 +3135,52 @@
     if (e && e.tocado && !e.enviando) guardarBorrador();
     if (e && e.fotoUrl) URL.revokeObjectURL(e.fotoUrl);
     est.entrega = null;
+  }
+
+  /** Día local (AAAA-MM-DD) de un momento ISO. */
+  function fechaLocal(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }
+
+  /** La tarjeta del acta. Sin tarjetas en la lista (servidor sin configurar), la MP con los 4 dígitos escritos. */
+  function tarjetaDelActa() {
+    const e = est.entrega;
+    if (!$('#campoUltimos4').hidden) {
+      const u4 = soloDigitos(valor('eUltimos4'));
+      return u4.length === 4 ? { id: 'MP-' + u4, tipo: 'Mercado Pago', numero: '', ultimos4: u4 } : null;
+    }
+    return e ? e.tarjeta : null;
+  }
+
+  /** Sección 1 del acta: una opción por tarjeta activa; el QR solo para la Mercado Pago; el saldo obligatorio solo en la Bip!. */
+  function pintarTarjetasActa() {
+    const e = est.entrega;
+    if (!e) return;
+    const sel = e.tarjeta, lista = tarjetasActivas();
+    const opciones = sel && !lista.some(t => t.id === sel.id) ? lista.concat([sel]) : lista;
+    $('#eTarjetas').innerHTML = opciones.map(t => `<button type="button" role="radio" data-tarjeta="${esc(t.id)}"`
+      + ` aria-checked="${String(!!sel && sel.id === t.id)}">${esc(etiquetaTarjeta(t))}</button>`).join('');
+    $('#campoUltimos4').hidden = opciones.length > 0;
+    const bip = esBip(tarjetaDelActa());
+    $('#campoQr').hidden = bip;
+    $('#eSaldoTitulo').textContent = bip ? 'Saldo de la Bip!' : 'Saldo de la cuenta (opcional)';
+    $('#eSaldo').placeholder = bip ? 'Obligatorio' : '$0';
+  }
+
+  function elegirTarjeta(id) {
+    const e = est.entrega;
+    if (!e || (e.tarjeta && e.tarjeta.id === id)) return;
+    const t = tarjetaPorId(id);
+    if (!t) return;
+    e.tarjeta = copiaTarjeta(t);
+    $('#eUltimos4').value = esBip(t) ? '' : t.ultimos4;
+    if (esBip(t) || (e.qr && e.qr.huella && idDeHuella(e.qr.huella) && idDeHuella(e.qr.huella) !== t.id)) { e.qr = null; pintarQrEstado('Sin escanear', ''); }
+    $('#eTarjetas').classList.remove('invalido');
+    invalidarFirmas('Cambiaste la tarjeta: firmen de nuevo');
+    pintarTarjetasActa();
+    tocarEntrega();
+    pintarDeclaracion();
   }
 
   function nuevoIdCliente() {
@@ -3053,15 +3203,13 @@
   /** Las firmas valen para el texto que se leyó: si cambia algo de la declaración, se borran y se desmarca la conformidad. */
   function invalidarFirmas(aviso) {
     const firmado = firmas && (firmas.entrega.trazos.length || firmas.recibe.trazos.length);
-    const confirmado = $('#eConforme').checked;
-    if (!firmado && !confirmado) return;
+    if (!firmado) return;
     if (firmas) { firmas.entrega.borrar(); firmas.recibe.borrar(); }
-    $('#eConforme').checked = false;
     if (est.entrega) est.entrega.momentoLeido = null;
-    toast(aviso || 'Cambió el acta: firmen y confirmen de nuevo');
+    toast(aviso || 'Cambió el acta: firmen de nuevo');
   }
 
-  /** Cambiar entre entrega y devolución intercambia a las personas (el correo era de quien recibía: se limpia). */
+  /** Cambiar entre entrega y devolución intercambia a las personas. */
   function cambiarTipoEntrega(tipo) {
     const e = est.entrega;
     if (!e || e.tipo === tipo) return;
@@ -3073,8 +3221,6 @@
       a.dataset.auto = b.dataset.auto || '';
       b.dataset.auto = ta || '';
     });
-    $('#eRecibeCorreo').value = '';
-    $('#eRecibeCorreo').dataset.auto = '';
     ['eEntregaRut', 'eRecibeRut'].forEach(pintarEstadoRut);
     invalidarFirmas('Se borraron las firmas: firmen de nuevo');
     pintarTipoEntrega();
@@ -3096,20 +3242,27 @@
   }
 
   function textoDeclaracion(momento) {
-    const e = est.entrega, d = momento || new Date();
-    const u4 = soloDigitos(valor('eUltimos4')).slice(0, 4), textoSaldo = valor('eSaldo');
+    const e = est.entrega, d = momento || new Date(), t = (e && tarjetaDelActa()) || {}, bip = esBip(t), textoSaldo = valor('eSaldo');
     const fecha = `${d.getDate()} de ${MESES[d.getMonth()]} de ${d.getFullYear()}`, hora = `${dos(d.getHours())}:${dos(d.getMinutes())}`;
     const quien = (n, r) => `${n || '________'}${r ? `, RUT ${r}` : ''}`;
-    const tarjeta = `la tarjeta Mercado Pago terminada en ${u4 || '____'}${textoSaldo !== '' ? `, con un saldo de ${clp(Number(soloDigitos(textoSaldo)))}` : ''}`;
+    // Mercado Pago: el saldo es el de la cuenta (por ella pasan pagos de la empresa), no va en la declaración. Bip!: es de la tarjeta.
+    const tarjeta = bip
+      ? `la tarjeta Bip! N° ${t.numero || '________'}${textoSaldo !== '' ? `, con un saldo de ${clp(Number(soloDigitos(textoSaldo)))}` : ''}`
+      : `la tarjeta Mercado Pago terminada en ${t.ultimos4 || '____'}`;
     const base = `Yo, ${quien(valor('eRecibeNombre'), valor('eRecibeRut'))}, recibo de ${quien(valor('eEntregaNombre'), valor('eEntregaRut'))}, `
-      + `${tarjeta}, en ${valor('eLugar') || '________'}, el ${fecha} a las ${hora}. `;
+      + `${tarjeta}, en ${valor('eLugar') || 'el lugar que registra el GPS del teléfono'}, el ${fecha} a las ${hora}. `;
     const datos = 'Ambos autorizamos el registro de estos datos (incluidos lugar, firmas y foto) para el control de la tarjeta.';
+    const uso = valor('eMotivo'), plazo = valor('eDevolucionPrevista'), limite = plazo ? ` o a más tardar el ${fechaCorta(plazo)}` : '';
+    if (bip) {
+      if (e && e.tipo === 'Devolución') return base + 'Quien devuelve declara que la usó solo en traslados por trabajo y que la devuelve con el saldo indicado. ' + datos;
+      return base + `Me comprometo a usarla solo en traslados por trabajo de Servicios de Telecomunicaciones SpA${uso ? ` (${uso})` : ''} `
+        + `y a devolverla, con su saldo, cuando se me solicite${limite}. Quien entrega declara que la tarjeta está en buen estado. ` + datos;
+    }
     if (e && e.tipo === 'Devolución') {
       return base + 'Quien devuelve declara haber rendido en la App Caja Chica los gastos hechos con ella, o entregar ahora sus respaldos. ' + datos;
     }
-    const uso = valor('eMotivo'), plazo = valor('eDevolucionPrevista');
     return base + `Me comprometo a usarla solo en gastos de Servicios de Telecomunicaciones SpA${uso ? ` (${uso})` : ''}, `
-      + `a rendir cada gasto con su respaldo en la App Caja Chica y a devolverla cuando se me solicite${plazo ? ` o a más tardar el ${fechaCorta(plazo)}` : ''}. `
+      + `a rendir cada gasto con su respaldo en la App Caja Chica y a devolverla cuando se me solicite${limite}. `
       + 'Quien entrega declara que la tarjeta está en buen estado. ' + datos;
   }
 
@@ -3161,8 +3314,7 @@
     abriendoQr = true;                     // un doble toque no abre dos cámaras
     try {
       if (!(await Custodia.lectorDisponible())) {
-        toast('Este teléfono no lee códigos QR desde la app: escribe los 4 últimos dígitos', 6000);
-        $('#eUltimos4').focus();
+        toast('Este teléfono no lee códigos QR desde la app: elige la tarjeta en la lista', 6000);
         return;
       }
       try {
@@ -3203,15 +3355,20 @@
     const e = est.entrega, a = Custodia.analizarQr(texto);
     const h = a.tipo === 'numero' ? '' : await Custodia.huella(texto);
     if (est.entrega !== e) return;
-    const anterior = soloDigitos(valor('eUltimos4'));
+    const anterior = (tarjetaDelActa() || {}).id || '';
     e.qr = a.tipo === 'numero' ? { tipo: 'numero' } : { huella: h, tipo: a.tipo };
-    const conocida = h ? est.huellasQr[h] || '' : '', u4 = a.ultimos4 || conocida;
-    if (u4) $('#eUltimos4').value = u4;
+    const conocida = h ? idDeHuella(h) : '', id = conocida || (a.ultimos4 ? 'MP-' + a.ultimos4 : '');
+    if (id) {
+      const t = tarjetaPorId(id) || { id, tipo: 'Mercado Pago', numero: '', ultimos4: id.split('-')[1] };
+      e.tarjeta = copiaTarjeta(t);
+      $('#eUltimos4').value = t.ultimos4;
+      pintarTarjetasActa();
+    }
     if (navigator.vibrate) navigator.vibrate(30);
-    if (conocida) pintarQrEstado(`Tarjeta ****${conocida} reconocida ✓`, 'ok');
+    if (conocida) pintarQrEstado(`Tarjeta ${conocida.replace(/^MP-/, '****')} reconocida ✓`, 'ok');
     else if (a.ultimos4) pintarQrEstado(`Tarjeta ****${a.ultimos4} leída ✓`, 'ok');
-    else pintarQrEstado('QR leído ✓ Confirma los 4 dígitos: quedará asociado a esta tarjeta', 'alerta');
-    if (u4 && u4 !== anterior) invalidarFirmas();
+    else pintarQrEstado('QR leído ✓ Quedará asociado a la tarjeta elegida', 'alerta');
+    if (id && id !== anterior) invalidarFirmas();
     tocarEntrega();
     pintarDeclaracion();
   }
@@ -3256,10 +3413,15 @@
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return mensaje;
     };
-    const u4 = soloDigitos(valor('eUltimos4'));
-    if (u4.length !== 4) return falla('#eUltimos4', 'Faltan los últimos 4 dígitos de la tarjeta');
-    const conocida = e.qr && e.qr.huella && est.huellasQr[e.qr.huella];
-    if (conocida && conocida !== u4) return falla('#eUltimos4', `El QR escaneado es de la tarjeta ****${conocida}: revisa los dígitos o vuelve a escanear`);
+    const t = tarjetaDelActa(), selTarjeta = $('#campoUltimos4').hidden ? '#eTarjetas' : '#eUltimos4';
+    if (!t) {
+      const mensaje = falla(selTarjeta, $('#campoUltimos4').hidden ? 'Elige la tarjeta' : 'Faltan los últimos 4 dígitos de la tarjeta');
+      const primero = $('#campoUltimos4').hidden ? $('#eTarjetas button') : $('#eUltimos4');
+      if (primero) primero.focus({ preventScroll: true });
+      return mensaje;
+    }
+    const conocida = !esBip(t) && e.qr && e.qr.huella && idDeHuella(e.qr.huella);
+    if (conocida && conocida !== t.id) return falla(selTarjeta, `El QR escaneado es de la tarjeta ${conocida.replace(/^MP-/, '****')}: elige esa o vuelve a escanear`);
     if (!valor('eEntregaNombre')) return falla('#eEntregaNombre', 'Falta el nombre de quien entrega');
     const rutEntrega = valor('eEntregaRut');
     if (rutEntrega && !(rutInfo(rutEntrega) || {}).ok) return falla('#eEntregaRut', 'Revisa el RUT de quien entrega (o déjalo vacío)');
@@ -3268,10 +3430,11 @@
     if (!r || !r.ok) return falla('#eRecibeRut', e.tipo === 'Devolución' && !valor('eRecibeRut')
       ? 'Falta tu RUT (puedes dejarlo guardado en Ajustes)' : 'Falta el RUT de quien recibe, o no es válido');
     if (r.texto === '78.083.138-3') return falla('#eRecibeRut', 'Ese es el RUT de la empresa: va el de la persona');
-    if (mismoNombre(valor('eEntregaNombre'), valor('eRecibeNombre'))) return falla('#eRecibeNombre', 'Quien entrega y quien recibe deben ser personas distintas');
-    const correo = valor('eRecibeCorreo');
-    if (correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) return falla('#eRecibeCorreo', 'Revisa el correo (o déjalo vacío)');
-    if (!valor('eLugar')) return falla('#eLugar', 'Escribe el lugar de la entrega');
+    const mismoRut = !!rutTexto(valor('eEntregaRut')) && rutTexto(valor('eEntregaRut')) === rutTexto(valor('eRecibeRut'));
+    if (mismoRut || mismoNombre(valor('eEntregaNombre'), valor('eRecibeNombre'))) return falla('#eRecibeNombre', 'Quien entrega y quien recibe deben ser personas distintas');
+    const conGps = !!(e.ubicacion && !e.ubicacion.error);
+    if (!valor('eLugar') && !conGps) return falla('#eLugar', 'Escribe el lugar: el teléfono no entregó la ubicación');
+    if (esBip(t) && valor('eSaldo') === '') return falla('#eSaldo', 'Escribe el saldo de la Bip! (se ve en un tótem Bip! o en la app Red)');
     if (e.tipo === 'Entrega') {
       if (!valor('eMotivo')) return falla('#eMotivo', 'Escribe el uso autorizado de la tarjeta');
       const plazo = valor('eDevolucionPrevista');
@@ -3279,7 +3442,6 @@
     }
     if (!firmas.entrega.valida()) { $('#firmaEntrega').closest('.firma').classList.add('invalido'); return falla('#firmaEntrega', 'Falta la firma de quien entrega'); }
     if (!firmas.recibe.valida()) { $('#firmaRecibe').closest('.firma').classList.add('invalido'); return falla('#firmaRecibe', 'Falta la firma de quien recibe'); }
-    if (!$('#eConforme').checked) return falla('#eConforme', 'Confirmen que ambos leyeron la declaración');
     return null;
   }
 
@@ -3319,10 +3481,9 @@
       const payload = {
         idCliente: e.idCliente,
         tipo: e.tipo,
-        tarjeta: Object.assign({ ultimos4: soloDigitos(valor('eUltimos4')) },
-          e.qr ? (e.qr.huella ? { qrHuella: e.qr.huella, qrTipo: e.qr.tipo } : { qrTipo: e.qr.tipo }) : {}),
+        tarjeta: tarjetaPayload(tarjetaDelActa(), e.qr),
         entrega: { nombre: valor('eEntregaNombre'), rut: valor('eEntregaRut'), cargo: valor('eEntregaCargo') },
-        recibe: { nombre: valor('eRecibeNombre'), rut: valor('eRecibeRut'), cargo: valor('eRecibeCargo'), correo: valor('eRecibeCorreo') },
+        recibe: { nombre: valor('eRecibeNombre'), rut: valor('eRecibeRut'), cargo: valor('eRecibeCargo') },
         lugar: Object.assign({ texto: valor('eLugar') }, e.ubicacion || { error: 'Ubicación no disponible' }),
         momento: momento.toISOString(),
         declaracion: textoDeclaracion(momento),
@@ -3337,6 +3498,7 @@
       if (e.foto) payload.foto = await aBase64(e.foto);
       const idCola = await Api.encolar(payload, 'entregarTarjeta');
       borrarBorrador();                          // desde aquí el acta vive en la cola del teléfono
+      if (valor('eLugar')) guardarLocal('ultimoLugar', valor('eLugar'));
       recordarPersonas(payload);
       e.tocado = false;
       enviada = true;
@@ -3367,6 +3529,13 @@
     }
   }
 
+  /** La tarjeta como la recibe el servidor: Mercado Pago (4 dígitos y la huella del QR) o Bip! (número impreso). */
+  function tarjetaPayload(t, qr) {
+    if (esBip(t)) return { tipo: 'Bip!', id: t.id, numero: t.numero, ultimos4: t.ultimos4 };
+    return Object.assign({ tipo: 'Mercado Pago', id: t.id, ultimos4: t.ultimos4 },
+      qr ? (qr.huella ? { qrHuella: qr.huella, qrTipo: qr.tipo } : { qrTipo: qr.tipo }) : {});
+  }
+
   function mostrarActa(r, p, enCola) {
     const devolucion = p.tipo === 'Devolución', icono = $('#actaIcono');
     icono.classList.toggle('cola', !!enCola);
@@ -3374,11 +3543,12 @@
     $('#actaTitulo').textContent = enCola ? 'Acta guardada en el teléfono' : devolucion ? 'Devolución registrada' : 'Entrega registrada';
     $('#actaId').textContent = r ? `${r.id} · código ${r.codigo}${r.repetida ? ' · ya estaba registrada' : ''}` : '';
     // Quién la tiene: lo dice el servidor (un acta que llegó tarde puede no cambiar al titular)
-    const titular = r && r.titular ? r.titular.nombre : p.recibe.nombre, u4 = r && r.titular ? r.titular.ultimos4 : p.tarjeta.ultimos4;
+    const titular = r && r.titular ? r.titular.nombre : p.recibe.nombre;
+    const nombreT = etiquetaTarjeta(Object.assign({ tipo: 'Mercado Pago' }, p.tarjeta));
     $('#actaDetalle').textContent = enCola === 'config' ? 'Se enviará cuando vincules la app en Ajustes.'
       : enCola === 'clave' ? 'Se enviará cuando la clave de acceso esté al día (revisa Ajustes).'
         : enCola ? 'Se enviará sola apenas haya conexión, con la hora y el lugar de este momento.'
-          : `La tarjeta ****${u4} queda en poder de ${titular}.`;
+          : `La tarjeta ${nombreT} queda en poder de ${titular}.`;
     const controles = $('#actaControles');
     controles.innerHTML = '';
     const agregar = (clase, ico, texto) => controles.insertAdjacentHTML('beforeend',
@@ -3386,10 +3556,18 @@
     if (r && r.advertencia) agregar('alerta', 'i-alerta', r.advertencia);
     if (r && r.esVigente === false) agregar('revisar', 'i-alerta', `Esta acta es anterior a la vigente: la tarjeta la tiene ${titular}`);
     if (r && r.direccion) agregar('info', 'i-ubicacion', r.direccion);
-    if (r && r.periodo) {
+    const conSaldo = v => v !== null && v !== undefined;
+    if (r && r.periodo && r.periodo.tipoTarjeta === 'Bip!') {
+      const pe = r.periodo, re = pe.recargas || {}, tramo = `${fechaHoraCorta(pe.desde)} → ${fechaHoraCorta(pe.hasta)}`;
+      agregar('info', 'i-bus', conSaldo(pe.uso)
+        ? `Uso de la Bip! en la custodia (${tramo}): ${clp(pe.uso)} = saldo al recibirla ${clp(pe.saldoInicial)} + recargas ${clp(re.monto || 0)}`
+          + ` (${plural(re.documentos || 0, 'rendida', 'rendidas')}) − saldo al devolverla ${clp(pe.saldoFinal)}`
+        : `Custodia ${tramo}: falta un saldo para calcular el uso de la Bip!`);
+      if (conSaldo(pe.uso) && pe.uso < 0) agregar('revisar', 'i-alerta', 'El uso salió negativo: hay una recarga sin rendir o un saldo mal anotado');
+    } else if (r && r.periodo) {
       const pe = r.periodo, n = Number(pe.documentos) || 0, lim = pe.limite || {};
-      const saldos = pe.saldoInicial !== null && pe.saldoInicial !== undefined && pe.saldoFinal !== null && pe.saldoFinal !== undefined
-        ? ` · saldo al recibirla ${clp(pe.saldoInicial)}, al devolverla ${clp(pe.saldoFinal)}` : '';
+      const saldos = conSaldo(pe.saldoInicial) && conSaldo(pe.saldoFinal)
+        ? ` · saldo de la cuenta (referencial) al recibirla ${clp(pe.saldoInicial)}, al devolverla ${clp(pe.saldoFinal)}` : '';
       const limite = lim.documentos ? `, más ${plural(lim.documentos, 'gasto', 'gastos')} del día del traspaso por ${clp(lim.monto)}` : '';
       agregar('info', 'i-tarjeta', `Durante la custodia (${fechaHoraCorta(pe.desde)} → ${fechaHoraCorta(pe.hasta)}) `
         + `${n === 1 ? 'se registró 1 gasto' : `se registraron ${n} gastos`} con la tarjeta por ${clp(pe.monto)}${limite}${saldos}`);
@@ -3403,9 +3581,9 @@
     pintarCola();
     // El inicio muestra al titular al tiro (sin esperar al resumen del servidor)
     if (r && r.titular) {
-      const otras = est.custodia.filter(c => c.ultimos4 !== r.titular.ultimos4);
-      pintarCustodia(otras.concat([{ tarjeta: r.titular.tarjeta, ultimos4: r.titular.ultimos4, titular: r.titular.nombre, desde: r.titular.desde,
-        id: r.titular.id, tipo: p.tipo }]));
+      const id = r.titular.tarjetaId || idDeActa(p), previa = est.custodia.find(c => idDe(c) === id) || {};
+      pintarCustodia(est.custodia.filter(c => idDe(c) !== id).concat([Object.assign({}, r.titular, {
+        tarjetaId: id, titular: r.titular.nombre, tipo: r.titular.tipo || p.tipo, pendientes: previa.pendientes || [] })]));
     }
   }
 
@@ -3437,10 +3615,19 @@
     return cortos.length === 1 ? cortos[0] : null;
   }
 
-  /** Los datos propios (Ajustes), completados con la base de personas. */
+  const personaPorRut = rut => { const r = rutTexto(rut); return r ? est.personas.find(p => rutTexto(p.rut) === r) || null : null; };
+
+  /**
+   * Los datos propios: la persona de la base (por el RUT de Ajustes o, si no, por el nombre) con su nombre COMPLETO, así
+   * el acta dice lo mismo que la base y la cadena de custodia no se corta por escribir "Cristian Toro".
+   */
   function yoCompleto() {
-    const c = Api.config(), b = buscarPersona(c.nombre) || {};
-    return { nombre: c.nombre || b.nombre || '', rut: c.rut || b.rut || '', cargo: c.cargo || b.cargo || '' };
+    const c = Api.config(), porNombre = () => {
+      const l = c.nombre ? est.personas.filter(p => nombresCalzan(p.nombre, c.nombre)) : [];
+      return l.length === 1 ? l[0] : null;
+    };
+    const b = personaPorRut(c.rut) || buscarPersona(c.nombre) || porNombre() || {};
+    return { nombre: b.nombre || c.nombre || '', rut: c.rut || b.rut || '', cargo: c.cargo || b.cargo || '' };
   }
 
   /** Personas, plantillas y proveedores del servidor (o los guardados en el teléfono, sin conexión). */
@@ -3487,7 +3674,6 @@
   function elegirPersona(pre, p, desdeNombre) {
     if (!est.entrega) return;
     const campos = [[`e${pre}Nombre`, p.nombre], [`e${pre}Rut`, p.rut], [`e${pre}Cargo`, p.cargo]];
-    if (pre === 'Recibe') campos.push(['eRecibeCorreo', p.correo]);
     const cambiados = [];
     campos.forEach(([id, v]) => {
       const el = document.getElementById(id), auto = el.dataset.auto === '1', vacio = !el.value.trim();
@@ -3520,9 +3706,9 @@
     pintarPersonasActa();
   }
 
-  /** El nombre escrito ya no es el de la persona elegida: se sueltan los datos que se habían llenado solos (RUT, cargo, correo). */
+  /** El nombre escrito ya no es el de la persona elegida: se sueltan los datos que se habían llenado solos (RUT y cargo). */
   function soltarPersona(pre) {
-    const ids = [`e${pre}Rut`, `e${pre}Cargo`].concat(pre === 'Recibe' ? ['eRecibeCorreo'] : []), cambiados = [];
+    const ids = [`e${pre}Rut`, `e${pre}Cargo`], cambiados = [];
     ids.forEach(id => {
       const el = document.getElementById(id);
       if (el.dataset.auto !== '1') return;
@@ -3941,6 +4127,7 @@
     $('#aTarjetaMP').placeholder = (est.tarjetas && est.tarjetas.mp) || 'Últimos 4';
     $('#aTarjetaSan').placeholder = (est.tarjetas && est.tarjetas.santander) || 'Opcional';
     $('#aCamaraNativa').checked = !!leerLocal('camaraNativa');
+    pintarTarjetasAjustes();
     $('#estadoConexion').textContent = '';
     $('#version').textContent = `App Caja Chica v${VERSION} · Telconsulting`;
     pintarGestion();
@@ -3966,6 +4153,7 @@
         const r = await Api.llamar('configurar', Object.assign({}, mp ? { tarjetaMP: mp } : {}, san ? { tarjetaSantander: san } : {}));
         est.tarjetas = r.tarjetas || {};
         guardarLocal('tarjetas', est.tarjetas);
+        usarTarjetas(r.tarjetasLista);
       } catch (e) {
         toast('Se guardó la conexión, pero no las tarjetas: ' + e.message, 6000);
         return;
@@ -3974,6 +4162,67 @@
     toast('Ajustes guardados');
     cargarConfig();
     history.back();
+  }
+
+  /** Ajustes › Tarjetas: las que tienen acta de entrega (la MP y las Bip!), cada Bip! con Activar/Desactivar. */
+  function pintarTarjetasAjustes() {
+    const lista = est.tarjetasLista || [];
+    const sub = t => (esBip(t) ? (t.activa === false ? 'Desactivada: no se ofrece en las actas' : 'Transporte · sin gastos asociados') : 'Pagos de la caja chica');
+    $('#gestionTarjetas').innerHTML = '<h3>Tarjetas con acta de entrega</h3><ul>' + (lista.length
+      ? lista.map(t => `<li><span><strong>${esc(etiquetaTarjeta(t))}</strong><small>${esc(sub(t))}</small></span>`
+        + (esBip(t) ? `<button type="button" class="btn-texto" data-bip="${esc(t.id)}" data-activar="${t.activa === false ? '1' : ''}">${t.activa === false ? 'Activar' : 'Desactivar'}</button>` : '')
+        + '</li>').join('')
+      : '<li><span><small>Escribe los 4 dígitos de la Mercado Pago y guarda; la Bip! se agrega con su número.</small></span></li>') + '</ul>';
+  }
+
+  /** Agrega una Bip! con el número impreso en ella (escrito o leído de una foto). */
+  async function agregarBip(propuesto) {
+    if (!Api.configurada()) { toast('Primero vincula la app (Conexión con Drive)'); return; }
+    const numero = await preguntar('Agregar tarjeta Bip!', 'Escribe el número impreso en la tarjeta (en el reverso). Desde ahí se entrega y se recibe con acta, como la Mercado Pago.',
+      'Agregar', 'Cancelar', { placeholder: 'Ej: 12345678', valor: propuesto || '' });
+    if (!numero) return;
+    const d = soloDigitos(numero);
+    if (d.length < 4 || d.length > 20) { toast('Escribe el número completo, solo dígitos'); return; }
+    try {
+      const r = await Api.llamar('guardarTarjeta', { tipo: 'Bip!', numero: d });
+      usarTarjetas(r.tarjetasLista);
+      pintarTarjetasAjustes();
+      pintarCustodia(est.custodia);
+      toast(`Bip! N° ${d} agregada ✓`);
+    } catch (e) {
+      toast(e.codigo === 'red' ? 'Sin conexión: para agregarla necesitas internet' : e.message, 6000);
+    }
+  }
+
+  /** Lee el número de la Bip! desde una foto (lector del servidor) y lo propone para confirmarlo. */
+  async function leerNumeroBip(archivo) {
+    if (!archivo) return;
+    if (!Api.configurada()) { toast('Primero vincula la app (Conexión con Drive)'); return; }
+    toast('Leyendo el número…', 15000);
+    let numeros = [];
+    try {
+      const c = await Escaner.cargar(archivo), k = Math.min(1, Math.sqrt(4e6 / (c.width * c.height)));
+      const blob = await Escaner.aJpeg(k < 1 ? Escaner.escalar(c, Math.round(c.width * k)) : c, 0.9);
+      const r = await Api.llamar('ocr', { paginas: [{ b64: await aBase64(blob), tipo: 'image/jpeg' }] });
+      numeros = (String(r.texto || '').match(/\d[\d .-]{4,22}\d/g) || []).map(soloDigitos).filter(n => n.length >= 8 && n.length <= 12);
+    } catch (e) {
+      toast('No se pudo leer: ' + e.message, 6000);
+    }
+    $('#toast').classList.remove('visible');
+    await agregarBip(numeros[0] || '');
+  }
+
+  async function cambiarBip(id, activa, boton) {
+    boton.disabled = true;
+    try {
+      const r = await Api.llamar('guardarTarjeta', { id, activa });
+      usarTarjetas(r.tarjetasLista);
+      pintarTarjetasAjustes();
+      pintarCustodia(est.custodia);
+    } catch (e) {
+      boton.disabled = false;
+      toast(e.codigo === 'red' ? 'Sin conexión: para cambiarla necesitas internet' : e.message, 6000);
+    }
   }
 
   async function probarConexion() {
@@ -4004,6 +4253,8 @@
       est.tarjetas = r.tarjetas || {};
       guardarLocal('listas', est.listas);
       guardarLocal('tarjetas', est.tarjetas);
+      usarTarjetas(r.tarjetasLista);
+      if (est.vista === 'ajustes') pintarTarjetasAjustes();
       usarRapido({ personas: r.personas, plantillas: cambiadasEn.plantillas > inicio ? undefined : r.plantillas, proveedores: r.proveedores });
       if (r.custodia) pintarCustodia(r.custodia);
       if (r.huellasQr) guardarHuellas(r.huellasQr);
@@ -4280,7 +4531,20 @@
       const b = e.target.closest('[data-quitar]');
       if (b) quitarDeLista(b.dataset.quitar, b.dataset.nombre, b);
     });
-    $('#btnEntrega').onclick = pedirEntrega;
+    $('#custodias').addEventListener('click', ev => {
+      const b = ev.target.closest('[data-entregar]');
+      if (b) { pedirEntrega(b.dataset.entregar); return; }
+      const a = ev.target.closest('[data-aclarar]');
+      if (a) aclararCorte(a.dataset.aclarar);
+    });
+    $('#eTarjetas').addEventListener('click', ev => { const b = ev.target.closest('[data-tarjeta]'); if (b) elegirTarjeta(b.dataset.tarjeta); });
+    $('#btnAgregarBip').onclick = () => agregarBip('');
+    $('#btnLeerBip').onclick = () => $('#inFotoBip').click();
+    $('#inFotoBip').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; leerNumeroBip(f); };
+    $('#gestionTarjetas').addEventListener('click', ev => {
+      const b = ev.target.closest('[data-bip]');
+      if (b) cambiarBip(b.dataset.bip, b.dataset.activar === '1', b);
+    });
     $('#segEntrega').addEventListener('click', e => { const b = e.target.closest('button'); if (b) cambiarTipoEntrega(b.dataset.valor); });
     $('#btnLeerQr').onclick = abrirLectorQr;
     $('#btnCerrarQr').onclick = () => cerrarCapa();
@@ -4291,7 +4555,7 @@
     $$('#v-entrega [data-borrar]').forEach(b => { b.onclick = () => { if (firmas) { firmas[b.dataset.borrar].borrar(); tocarEntrega(); } }; });
     $('#btnRegistrarEntrega').onclick = registrarEntrega;
     // Lo que sale en la declaración: si cambia después de firmar, se vuelve a firmar
-    $('#eUltimos4').addEventListener('input', ev => { ev.target.value = soloDigitos(ev.target.value).slice(0, 4); });
+    $('#eUltimos4').addEventListener('input', ev => { ev.target.value = soloDigitos(ev.target.value).slice(0, 4); pintarTarjetasActa(); });
     $('#eSaldo').addEventListener('input', ev => {
       const d = soloDigitos(ev.target.value).replace(/^0+(?=\d)/, '');     // "0" es un saldo válido (tarjeta vacía)
       ev.target.value = d ? miles(Number(d)) : '';
@@ -4299,7 +4563,9 @@
     IDS_ENTREGA.forEach(id => document.getElementById(id).addEventListener('input', () => {
       if (!est.entrega) return;
       document.getElementById(id).dataset.auto = '';       // escrito a mano: elegir a otra persona no lo pisa
-      if (IDS_DECLARACION.includes(id)) invalidarFirmas();
+      document.getElementById(id).classList.remove('invalido');
+      // El saldo de la cuenta Mercado Pago no va en la declaración: cambiarlo no obliga a firmar de nuevo
+      if (IDS_DECLARACION.includes(id) && !(id === 'eSaldo' && !esBip(tarjetaDelActa()))) invalidarFirmas();
       tocarEntrega();
       pintarDeclaracion();
     }));
@@ -4325,13 +4591,6 @@
       pintarEstadoRut(id);
       pintarDeclaracion();
     }));
-    $('#eConforme').addEventListener('change', ev => {
-      if (!est.entrega) return;
-      est.entrega.momentoLeido = ev.target.checked ? new Date().toISOString() : null;   // la hora que ambos confirmaron
-      ev.target.classList.remove('invalido');
-      tocarEntrega();
-      pintarDeclaracion();
-    });
     // La cola se envía sola: al volver a la app, al recuperar la señal y cada 45 s mientras quede algo pendiente
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') enviarCola(true);
@@ -4359,7 +4618,8 @@
     est.listas = leerLocal('listas');
     est.tarjetas = leerLocal('tarjetas') || {};
     est.huellasQr = leerLocal('huellasQr') || {};
-    if (leerLocal('custodia')) pintarCustodia(leerLocal('custodia'));
+    est.tarjetasLista = leerLocal('tarjetasLista') || [];
+    pintarCustodia(leerLocal('custodia') || []);
     usarRapido(leerLocal('rapido') || {}, true);
     prepararInstalacion();
     enlazar();

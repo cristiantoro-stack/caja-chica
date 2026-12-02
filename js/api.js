@@ -178,11 +178,14 @@ const Demo = (() => {
       estado: 'Observado', controlTarjeta: '✗ Otra tarjeta ****5678', respaldoUrl: '#' })
   ];
   const buscar = id => ultimos.find(f => f.id === id);
-  // Custodia simulada de la tarjeta: empieza sin entregas; cada acta cambia de titular
+  // Custodia simulada de las tarjetas: empieza sin entregas; cada acta cambia de titular. La MP ****1234 y las Bip! agregadas.
   let custodia = [], correlativoActa = 0;
   const huellas = {}, actas = {};
+  const tarjetasDemo = [{ id: 'MP-1234', tipo: 'Mercado Pago', numero: '', ultimos4: '1234', activa: true, atribuyeGastos: true, nombre: 'Mercado Pago ****1234' }];
   const normal = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
-  const custodiaPublica = () => custodia.map(c => ({ tarjeta: c.tarjeta, ultimos4: c.ultimos4, titular: c.titular, desde: c.desde, id: c.id, tipo: c.tipo }));
+  const custodiaPublica = () => custodia.map(c => ({ tarjeta: c.tarjeta, ultimos4: c.ultimos4, tarjetaId: c.tarjetaId, tipoTarjeta: c.tipoTarjeta,
+    titular: c.titular, rut: c.rut, desde: c.desde, id: c.id, tipo: c.tipo, devolucionPrevista: c.devolucionPrevista || '',
+    atrasada: false, saldo: c.tipoTarjeta === 'Bip!' ? c.saldo : null, pendientes: [] }));
 
   /** Gastos inventados de los últimos meses, siempre los mismos (sin azar), para mostrar el control. */
   function controlDemo() {
@@ -214,7 +217,19 @@ const Demo = (() => {
     await espera(accion === 'ocr' ? 1600 : accion === 'guardar' ? 1400 : 300);
     switch (accion) {
       case 'ping': return { ok: true, version: 'demo', cuenta: 'demo@telconsulting.cl' };
-      case 'config': return { ok: true, listas, tarjetas: { mp: '****1234', santander: '' }, planillaUrl: '#', version: 'demo',
+      case 'guardarTarjeta': {
+        if (datos.id && !datos.numero) {
+          const t = tarjetasDemo.find(x => x.id === datos.id);
+          if (t) t.activa = datos.activa !== false;
+        } else {
+          const n = String(datos.numero || '').replace(/\D/g, ''), id = 'BIP-' + n;
+          if (n.length < 4) return Promise.reject(new Api.ErrorApi('Escribe el número impreso en la tarjeta Bip! (solo dígitos)', 'servidor'));
+          if (!tarjetasDemo.some(x => x.id === id)) tarjetasDemo.push({ id, tipo: 'Bip!', numero: n, ultimos4: n.slice(-4), activa: true, atribuyeGastos: false, nombre: 'Bip! N° ' + n });
+        }
+        return { ok: true, tarjetasLista: tarjetasDemo.map(t => Object.assign({}, t)) };
+      }
+      case 'aclararEntrega': return { ok: true, id: datos.id, custodia: custodiaPublica() };
+      case 'config': return { ok: true, listas, tarjetas: { mp: '****1234', santander: '' }, tarjetasLista: tarjetasDemo.map(t => Object.assign({}, t)), planillaUrl: '#', version: 'demo',
         custodia: custodiaPublica(), huellasQr: Object.assign({}, huellas), personas: personas.slice(), plantillas: plantillas.slice(), proveedores };
       case 'proveedor': {
         const p = proveedores.find(x => cuerpo(x.rut) === cuerpo(datos.rut));
@@ -301,19 +316,26 @@ const Demo = (() => {
       case 'entregarTarjeta': {
         if (actas[datos.idCliente]) return Object.assign({}, actas[datos.idCliente], { repetida: true });
         const n = ++correlativoActa, id = 'TE-2026-' + String(n).padStart(4, '0'), ahora = new Date().toISOString();
-        const u4 = datos.tarjeta.ultimos4, anterior = custodia.find(c => c.ultimos4 === u4);
+        const t = datos.tarjeta, bip = t.tipo === 'Bip!', u4 = bip ? String(t.numero).slice(-4) : t.ultimos4;
+        const tarjetaId = bip ? 'BIP-' + t.numero : 'MP-' + u4, etiqueta = bip ? 'Bip! ' + t.numero : '****' + u4;
+        if (bip && (datos.saldo === undefined || datos.saldo === null)) return Promise.reject(new Api.ErrorApi('Indica el saldo de la tarjeta Bip!', 'servidor'));
+        const anterior = custodia.find(c => c.tarjetaId === tarjetaId);
         const alertas = anterior && normal(anterior.titular) !== normal(datos.entrega.nombre) ? ['La tarjeta figuraba en poder de ' + anterior.titular] : [];
         if (!datos.lugar || datos.lugar.lat === undefined) alertas.push('Sin ubicación GPS: ' + ((datos.lugar && datos.lugar.error) || 'no disponible'));
-        const periodo = datos.tipo === 'Devolución' && anterior
-          ? { desde: anterior.desde, hasta: ahora, documentos: 2, monto: 38480, saldoInicial: anterior.saldo === undefined ? null : anterior.saldo,
-            saldoFinal: datos.saldo === undefined ? null : datos.saldo }
-          : null;
-        custodia = custodia.filter(c => c.ultimos4 !== u4).concat([{ tarjeta: '****' + u4, ultimos4: u4, titular: datos.recibe.nombre,
-          desde: ahora, id, tipo: datos.tipo, saldo: datos.saldo }]);
-        if (datos.tarjeta.qrHuella) huellas[datos.tarjeta.qrHuella] = u4;
+        const saldoIni = anterior && anterior.saldo !== undefined ? anterior.saldo : null, saldoFin = datos.saldo === undefined ? null : datos.saldo;
+        const periodo = !(datos.tipo === 'Devolución' && anterior) ? null : bip
+          ? { tipoTarjeta: 'Bip!', desde: anterior.desde, hasta: ahora, documentos: 0, monto: 0, limite: { documentos: 0, monto: 0 },
+            recargas: { documentos: 1, monto: 10000, ids: ['CC-2026-0079'] }, saldoInicial: saldoIni, saldoFinal: saldoFin,
+            uso: saldoIni !== null && saldoFin !== null ? saldoIni + 10000 - saldoFin : null }
+          : { tipoTarjeta: 'Mercado Pago', desde: anterior.desde, hasta: ahora, documentos: 2, monto: 38480, saldoInicial: saldoIni, saldoFinal: saldoFin };
+        const titular = { tarjeta: etiqueta, ultimos4: u4, tarjetaId, tipoTarjeta: bip ? 'Bip!' : 'Mercado Pago', nombre: datos.recibe.nombre,
+          rut: datos.recibe.rut, desde: ahora, id, tipo: datos.tipo, devolucionPrevista: datos.tipo === 'Entrega' ? datos.devolucionPrevista || '' : '' };
+        custodia = custodia.filter(c => c.tarjetaId !== tarjetaId).concat([{ tarjeta: etiqueta, ultimos4: u4, tarjetaId, tipoTarjeta: titular.tipoTarjeta,
+          titular: datos.recibe.nombre, rut: datos.recibe.rut, desde: ahora, id, tipo: datos.tipo, saldo: datos.saldo, devolucionPrevista: titular.devolucionPrevista }]);
+        if (t.qrHuella) huellas[t.qrHuella] = bip ? tarjetaId : u4;     // como el servidor: la MP con sus 4 dígitos
         const r = { ok: true, id, codigo: 'A1B2-C3D' + n, actaUrl: '#', fichaUrl: '#', fotoUrl: null, planillaUrl: '#', momentoServidor: ahora,
           direccion: datos.lugar && datos.lugar.lat !== undefined ? 'Av. Providencia 2250, Providencia, Región Metropolitana' : '',
-          titular: { tarjeta: '****' + u4, ultimos4: u4, nombre: datos.recibe.nombre, desde: ahora, id }, alertas, periodo };
+          titular, alertas, periodo };
         actas[datos.idCliente] = r;
         return r;
       }

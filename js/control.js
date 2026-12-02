@@ -9,8 +9,10 @@ const Control = (() => {
   const CLAVE = (demo ? 'cc-demo' : 'cc') + '.control';
   // Paleta categórica validada (daltonismo y contraste) sobre el fondo oscuro de la marca y sobre blanco. El orden es fijo.
   const COLORES = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9'];
-  const GRIS = '#7b8794', DORADO = '#c99a3f', OTROS = 'Los demás', SIN_DETALLE = 'Sin detalle de producto', SIN_CECO = 'Sin centro de costo';
-  const DIMS = { cat: 'categoría', prod: 'producto', ceco: 'centro de costo' };
+  const GRIS = '#7b8794', DORADO = '#c99a3f', OTROS = 'Los demás', SIN_DETALLE = 'Sin detalle de producto', SIN_CECO = 'Sin centro de costo', SIN_CLASIFICAR = 'Sin clasificar';
+  const DIMS = { cat: 'categoría', fam: 'familia', prod: 'producto', tipo: 'producto o servicio', ceco: 'centro de costo' };
+  // Dimensiones que se cuentan por línea del documento (desglose), no por documento
+  const POR_LINEA = { prod: 0, fam: 5, tipo: 4 };
   const ALCANCES = { oficina: 'Gastos de oficina', proyectos: 'Proyectos y servicios', todo: 'Todos los gastos' };
 
   let ganchos = {}, D = null, cargando = false, error = null, detalle = null, verTodos = false, verPendientes = false, animar = true, volverA = null, focoPrevio = null;
@@ -39,7 +41,7 @@ const Control = (() => {
       gastos: (Array.isArray(r.gastos) ? r.gastos : []).filter(g => Array.isArray(g) && /^\d{4}-\d{2}-\d{2}/.test(String(g[1]))).map(g => ({
         id: String(g[0]), fecha: String(g[1]).slice(0, 10), mes: String(g[1]).slice(0, 7), cat: String(g[2] || 'Sin categoría'), ceco: String(g[3] || '') || SIN_CECO,
         prov: String(g[4] || ''), monto: Number(g[5]) || 0, det: String(g[6] || ''), mov: String(g[7] || ''),
-        lineas: Array.isArray(g[8]) && g[8].length ? g[8].map(l => [String(l[0]), Number(l[1]) || 0, l[2], String(l[3] || '')]) : null,
+        lineas: Array.isArray(g[8]) && g[8].length ? g[8].map(l => [String(l[0]), Number(l[1]) || 0, l[2], String(l[3] || ''), String(l[4] || ''), String(l[5] || '')]) : null,
         pend: Array.isArray(g[9]) ? g[9].map(String).filter(Boolean) : [] }))
     };
   }
@@ -52,7 +54,10 @@ const Control = (() => {
     const filas = [];
     D.gastos.forEach(g => {
       if (!enAlcance(g)) return;
-      if (dim === 'prod') (g.lineas || [[SIN_DETALLE, g.monto, null, g.det]]).forEach(l => filas.push({ k: l[0], m: l[1], g, linea: l }));
+      if (dim in POR_LINEA) {
+        if (!g.lineas) filas.push({ k: SIN_DETALLE, m: g.monto, g, linea: [SIN_DETALLE, g.monto, null, g.det] });
+        else g.lineas.forEach(l => filas.push({ k: l[POR_LINEA[dim]] || SIN_CLASIFICAR, m: l[1], g, linea: l }));
+      }
       else filas.push({ k: dim === 'cat' ? g.cat : g.ceco, m: g.monto, g });
     });
     return filas;
@@ -159,7 +164,7 @@ const Control = (() => {
       el.innerHTML = opciones.map(o => `<button type="button" data-v="${o[0]}" aria-pressed="${o[0] === valor}">${esc(o[1])}</button>`).join('');
     };
     grupo('#ctAlcance', E.alcance, [['oficina', 'Oficina'], ['proyectos', 'Proyectos'], ['todo', 'Todo']]);
-    grupo('#ctDim', E.dim, [['cat', 'Categoría'], ['prod', 'Producto'], ['ceco', 'Centro de costo']]);
+    grupo('#ctDim', E.dim, [['cat', 'Categoría'], ['fam', 'Familia'], ['prod', 'Producto'], ['tipo', 'Prod./servicio'], ['ceco', 'CeCo']]);
     const a = anios(), per = [['mes', 'Mes a mes'], ['anio', 'Año ' + E.anio]];
     grupo('#ctPeriodo', E.periodo, per);
     const sel = $('#ctAnio');
@@ -471,7 +476,11 @@ const Control = (() => {
       `<li><span>${esc(f.k)}</span><b>${clp(f.t)}</b><i><u style="width:${Math.max(f.t / filas[0].t * 100, 2)}%;background:${x.color}"></u></i></li>`).join('')}</ul>${
       filas.length > max ? `<p class="ct-mas">y ${filas.length - max} más</p>` : ''}` : '');
     let productos = '';
-    if (E.dim !== 'prod') {
+    if (E.dim === 'fam' || E.dim === 'tipo') {
+      // Productos de esta familia, o de este tipo (producto o servicio)
+      productos = lista('Productos', agrupar(hs, h => (h.linea ? h.linea[0] : '')), 10);
+      if (E.dim === 'tipo') productos = lista('Familias', agrupar(hs, h => (h.linea ? h.linea[5] || SIN_CLASIFICAR : '')), 8) + productos;
+    } else if (E.dim !== 'prod') {
       // Productos dentro de esta categoría o centro de costo (según el desglose de cada documento)
       const lineas = [];
       hs.forEach(h => (h.g.lineas || [[SIN_DETALLE, h.g.monto]]).forEach(l => lineas.push({ k: l[0], m: l[1], g: h.g })));
