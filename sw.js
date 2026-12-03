@@ -1,5 +1,5 @@
 /* Service worker: deja la app disponible sin conexión y recibe archivos compartidos desde otras apps. */
-const VERSION = 'caja-chica-1.16.1';
+const VERSION = 'caja-chica-1.17.0';
 const ARCHIVOS = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'logo.svg', 'logo-simbolo.svg',
   'js/intro.js', 'js/vendor/pdfjs/pdf.min.js', 'js/vendor/pdfjs/pdf.worker.min.js', 'js/db.js', 'js/escaner.js', 'js/pdf.js', 'js/estabilizador.js', 'js/custodia.js', 'js/api.js', 'js/control.js', 'js/app.js',

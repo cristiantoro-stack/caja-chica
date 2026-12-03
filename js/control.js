@@ -1,4 +1,4 @@
-/* Control de gastos (app 1.10.0): cuánto se gasta por categoría, producto y centro de costo, mes a mes y en el año.
+/* Control de gastos (app 1.10.0; 1.17.0: principales + «Los demás» plegable y elección para comparar mes a mes): cuánto se gasta por categoría, producto y centro de costo, mes a mes y en el año.
    Desde 1.11.0 también lista los respaldos pendientes (falta la factura o boleta, o el comprobante de pago de Mercado Pago).
    El servidor entrega los gastos en compacto (acción "control") y aquí se arman las vistas. Sin librerías. */
 const Control = (() => {
@@ -14,8 +14,16 @@ const Control = (() => {
   // Dimensiones que se cuentan por línea del documento (desglose), no por documento
   const POR_LINEA = { prod: 0, fam: 5, tipo: 4 };
   const ALCANCES = { oficina: 'Gastos de oficina', proyectos: 'Proyectos y servicios', todo: 'Todos los gastos' };
+  const PLURAL = { cat: 'categorías', fam: 'familias', prod: 'productos', tipo: 'tipos', ceco: 'centros de costo' };
+  // 1.17.0 (Cristian 03-12): el ranking muestra solo los principales (el resto va junto en "Los demás", que se despliega),
+  // y se pueden elegir uno o más para ver su comportamiento mes a mes
+  const PRINCIPALES = 6, MAX_ELEGIDOS = COLORES.length;
+  // Meses de la tabla: 4 en el teléfono (cabe sin desplazarse), 6 en pantallas anchas
+  const mesesTabla = () => (window.innerWidth < 480 ? 4 : 6);
 
   let ganchos = {}, D = null, cargando = false, error = null, detalle = null, verTodos = false, verPendientes = false, animar = true, volverA = null, focoPrevio = null;
+  // Elegidos para comparar: [{ k, c }] — el color queda fijo mientras siga elegido (no cambia al quitar otro)
+  let elegidos = [], buscando = false, textoBuscar = '', mesesTodos = false;
   const E = { alcance: 'oficina', dim: 'cat', periodo: 'mes', anio: null, mes: null };
 
   // ---------- Formato ----------
@@ -364,11 +372,22 @@ const Control = (() => {
   function pintarCuerpo(C) {
     const cuerpo = $('#ctCuerpo'), esMes = E.periodo === 'mes', previo = C.totalMes[mesAnterior(E.mes)] !== undefined ? mesAnterior(E.mes) : null;
     const valor = x => (esMes ? x.meses[E.mes] || 0 : x.total), total = esMes ? C.totalMes[E.mes] || 0 : C.totalAnio;
-    const filas = C.orden.filter(x => valor(x) > 0 || (esMes && previo && x.meses[previo])).sort((a, b) => valor(b) - valor(a) || b.total - a.total);
-    const tope = Math.max(1, ...filas.map(valor)), limite = verTodos ? filas.length : 8;
+    // Solo lo que tuvo gasto en el período; lo que dejó de comprarse va en una nota, no como filas en $0
+    const filas = C.orden.filter(x => valor(x) > 0).sort((a, b) => valor(b) - valor(a) || b.total - a.total);
+    const ceros = esMes && previo ? C.orden.filter(x => !valor(x) && x.meses[previo]) : [];
+    const tope = Math.max(1, ...filas.map(valor)), plegar = filas.length > PRINCIPALES + 1, limite = verTodos || !plegar ? filas.length : PRINCIPALES;
     let s = pendientes() + `<div class="seccion-titulo"><h2>${esMes ? esc(mayus(nombreMes(E.mes))) : 'Año ' + E.anio} · por ${esc(DIMS[E.dim])}</h2></div>`;
     if (!filas.length) s += '<div class="ct-tarjeta ct-nada">Sin gastos en este período</div>';
     else {
+      const resto = filas.slice(limite), vResto = resto.reduce((t, x) => t + valor(x), 0);
+      const demas = resto.length ? `<li><button type="button" class="ct-fila ct-demas" id="ctVerTodos" aria-expanded="false">
+          <i class="ct-punto" style="background:${GRIS}"></i>
+          <span class="ct-nombre">${OTROS} (${resto.length})</span>
+          <span class="ct-monto">${clp(vResto)}</span>
+          <span class="ct-sub">${esc(pctTexto(vResto, total))} del total</span>
+          <span class="ct-lado"><span class="ct-abrir">Ver desglose ›</span></span>
+          <span class="ct-barra"><b style="width:${Math.min(Math.max(vResto / tope * 100, 1.5), 100)}%;background:${GRIS}"></b></span>
+        </button></li>` : '';
       s += '<ul class="ct-ranking">' + filas.slice(0, limite).map((x, n) => {
         const v = valor(x), maxSerie = Math.max(1, ...C.meses.map(m => x.meses[m] || 0));
         const sub = [pctTexto(v, total) + ' del total', esMes ? '' : 'prom. ' + corto(C.promedio(x)) + '/mes', subCeco(x.k)].filter(Boolean).join(' · ');
@@ -380,11 +399,16 @@ const Control = (() => {
           <span class="ct-lado">${esMes && previo ? variacion(v, x.meses[previo] || 0) : ''}${chispa(x, C.meses, maxSerie)}</span>
           <span class="ct-barra"><b style="width:${Math.max(v / tope * 100, v ? 1.5 : 0)}%;background:${x.color}"></b></span>
         </button></li>`;
-      }).join('') + '</ul>';
-      if (filas.length > 8) s += `<button type="button" class="btn-texto bloque" id="ctVerTodos">${verTodos ? 'Ver menos' : 'Ver los ' + filas.length}</button>`;
+      }).join('') + demas + '</ul>';
+      if (verTodos && plegar) s += `<button type="button" class="btn-texto bloque" id="ctVerTodos" aria-expanded="true">Ver solo los principales</button>`;
+      if (ceros.length) {
+        s += `<p class="ct-nota">Sin gasto en ${esc(nombreMes(E.mes))}: ${ceros.length === 1 ? '1 que' : ceros.length + ' que'} sí ${ceros.length === 1 ? 'tuvo' : 'tuvieron'} en ${
+          esc(nombreMes(previo))} (${clp(ceros.reduce((t, x) => t + x.meses[previo], 0))}).</p>`;
+      }
     }
-    s += matriz(C);
+    s += evolucion(C) + matriz(C);
     cuerpo.innerHTML = s;
+    enlazarEvolucion(C);
     cuerpo.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => abrirDetalle(b.dataset.k); });
     cuerpo.querySelectorAll('[data-pend]').forEach(b => {
       b.onclick = () => {
@@ -395,7 +419,9 @@ const Control = (() => {
     const vp = $('#ctVerPendientes');
     if (vp) vp.onclick = () => { verPendientes = !verPendientes; animar = false; pintar(); };
     const todos = $('#ctVerTodos');
-    if (todos) todos.onclick = () => { verTodos = !verTodos; animar = false; pintar(); };
+    if (todos) todos.onclick = () => { verTodos = !verTodos; animar = false; pintar(); const b = $('#ctVerTodos'); if (b) { b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest' }); } };
+    const mt = $('#ctMesesTodos');
+    if (mt) mt.onclick = () => { mesesTodos = !mesesTodos; animar = false; pintar(); const b = $('#ctMesesTodos'); if (b) b.focus({ preventScroll: true }); };
   }
 
   /**
@@ -416,27 +442,116 @@ const Control = (() => {
       ${g.length > 5 ? `<button type="button" class="btn-texto bloque" id="ctVerPendientes">${verPendientes ? 'Ver menos' : 'Ver los ' + g.length}</button>` : ''}</div>`;
   }
 
-  /** Tabla mes a mes (también es la vista de tabla del gráfico): intensidad = monto dentro de la tabla. */
+  /** Elegidos que existen en la vista actual, con su entidad calculada. */
+  const vivos = C => elegidos.map(e => ({ c: e.c, x: C.orden.find(o => o.k === e.k) })).filter(e => e.x);
+  const sinTildes = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+  /** Selector para ver el comportamiento de uno o más (chips + buscador) y, si hay elegidos, su gráfico mes a mes. */
+  function evolucion(C) {
+    if (C.meses.length < 2 || !C.orden.length) return '';
+    elegidos = elegidos.filter(e => C.orden.some(o => o.k === e.k));
+    const sel = vivos(C), plural = PLURAL[E.dim];
+    const chips = sel.map(e => `<button type="button" class="ct-chip" data-quitar="${esc(e.x.k)}" aria-label="Quitar ${esc(etiqueta(e.x.k))}">
+      <i style="background:${e.c}"></i><span>${esc(etiqueta(e.x.k))}</span><b aria-hidden="true">×</b></button>`).join('');
+    let s = `<div class="seccion-titulo"><h2>Mes a mes · ${E.anio}</h2></div>
+      <div class="ct-tarjeta ct-elegir">
+        ${sel.length ? '' : `<p>Elige uno o más ${esc(plural)} para ver su comportamiento mes a mes.</p>`}
+        <div class="ct-chips">${chips}<button type="button" class="ct-chip-mas" id="ctElegir" aria-expanded="${buscando}">${buscando ? 'Cerrar' : sel.length ? '+ Agregar' : 'Elegir ' + esc(plural)}</button>${
+          sel.length ? '<button type="button" class="btn-texto suave" id="ctQuitarTodos">Quitar todos</button>' : ''}</div>
+        ${buscando ? `<div class="ct-buscar"><div class="campo"><input type="search" id="ctBuscar" placeholder="Buscar ${esc(DIMS[E.dim])}" aria-label="Buscar ${esc(DIMS[E.dim])}" value="${esc(textoBuscar)}" autocomplete="off"></div>
+          <ul class="ct-opciones" id="ctOpciones">${opciones(C)}</ul></div>` : ''}
+      </div>`;
+    if (sel.length) {
+      const meses = {}, series = sel.map(e => ({ color: e.c, meses: e.x.meses }));
+      C.meses.forEach(m => { meses[m] = sel.reduce((t, e) => t + (e.x.meses[m] || 0), 0); });
+      s += `<div class="ct-hero ct-evol"><div class="ct-ceja">${sel.length === 1 ? esc(etiqueta(sel[0].x.k)) : sel.length + ' ' + esc(plural) + ' elegidos'} · ${E.anio}</div>
+        <div class="ct-grafico">${barras(C.meses, series, [], meses, E.periodo === 'mes' ? E.mes : null, sel.length === 1 ? { color: sel[0].c } : null, true)}</div>
+        ${sel.length > 1 ? `<div class="ct-leyenda">${sel.map(e => `<span><i style="background:${e.c}"></i>${esc(etiqueta(e.x.k))}</span>`).join('')}</div>` : ''}</div>`;
+    }
+    return s;
+  }
+
+  /** Lista del buscador: los del año ordenados por monto; si no se escribe nada, los 30 principales. */
+  function opciones(C) {
+    const q = sinTildes(textoBuscar.trim()), todas = C.orden.filter(x => !q || sinTildes(etiqueta(x.k)).includes(q)), max = 30;
+    if (!todas.length) return '<li class="ct-sin">Sin resultados</li>';
+    const marcado = new Set(elegidos.map(e => e.k));
+    return todas.slice(0, max).map(x => `<li><button type="button" data-elegir="${esc(x.k)}" aria-pressed="${marcado.has(x.k)}">
+      <i class="ct-check" aria-hidden="true"></i><span>${esc(etiqueta(x.k))}</span><b>${corto(x.total)}</b></button></li>`).join('') +
+      (todas.length > max ? `<li class="ct-sin">y ${todas.length - max} más: escribe para buscar</li>` : '');
+  }
+
+  function enlazarEvolucion(C) {
+    const cuerpo = $('#ctCuerpo'), repintar = () => { animar = false; pintar(); };
+    const el = $('#ctElegir');
+    if (el) el.onclick = () => { buscando = !buscando; repintar(); const b = $(buscando ? '#ctBuscar' : '#ctElegir'); if (b) b.focus(); };
+    const qt = $('#ctQuitarTodos');
+    if (qt) qt.onclick = () => { elegidos = []; repintar(); const b = $('#ctElegir'); if (b) b.focus(); };
+    cuerpo.querySelectorAll('[data-quitar]').forEach(b => { b.onclick = () => { elegidos = elegidos.filter(e => e.k !== b.dataset.quitar); repintar(); const f = $('#ctElegir'); if (f) f.focus(); }; });
+    const enlazarOpciones = () => cuerpo.querySelectorAll('[data-elegir]').forEach(b => {
+      b.onclick = () => {
+        const k = b.dataset.elegir;
+        if (elegidos.some(e => e.k === k)) elegidos = elegidos.filter(e => e.k !== k);
+        else {
+          if (elegidos.length >= MAX_ELEGIDOS) { if (ganchos.toast) ganchos.toast('Puedes comparar hasta ' + MAX_ELEGIDOS + ' a la vez'); return; }
+          elegidos.push({ k, c: COLORES.find(c => !elegidos.some(e => e.c === c)) });
+        }
+        repintar();
+        const igual = [...document.querySelectorAll('#ctOpciones [data-elegir]')].find(o => o.dataset.elegir === k);
+        if (igual) igual.focus({ preventScroll: true });
+      };
+    });
+    enlazarOpciones();
+    const bu = $('#ctBuscar');
+    if (bu) bu.oninput = () => { textoBuscar = bu.value; $('#ctOpciones').innerHTML = opciones(C); enlazarOpciones(); };
+  }
+
+  /**
+   * Tabla mes a mes (también es la vista de tabla del gráfico): intensidad = monto dentro de la tabla.
+   * Filas: los elegidos o, si no hay, los 5 principales del año + "Los demás". Columnas: en "Mes a mes", los 6 meses
+   * que terminan en el mes mirado (con opción de ver el año completo); en la vista anual, todo el año.
+   */
   function matriz(C) {
     if (C.meses.length < 2 || !C.orden.length) return '';
-    const arriba = C.orden.slice(0, 8), resto = C.orden.slice(8);
-    const filas = arriba.map(x => ({ nombre: etiqueta(x.k), k: x.k, meses: x.meses, total: x.total }));
-    if (resto.length) {
-      const meses = {};
-      resto.forEach(x => Object.keys(x.meses).forEach(m => { meses[m] = (meses[m] || 0) + x.meses[m]; }));
-      filas.push({ nombre: `${OTROS} (${resto.length})`, k: null, meses, total: resto.reduce((s, x) => s + x.total, 0) });
+    const sel = vivos(C);
+    let meses = C.meses, cortados = false;
+    const N = mesesTabla();
+    if (E.periodo === 'mes' && !mesesTodos && meses.length > N) {
+      const fin = Math.max(meses.indexOf(E.mes) + 1, N);
+      meses = meses.slice(fin - N, fin); cortados = true;
     }
-    const max = Math.max(1, ...filas.map(f => Math.max(0, ...C.meses.map(m => f.meses[m] || 0))));
+    let filas, pie;
+    if (sel.length) {
+      filas = sel.map(e => ({ nombre: etiqueta(e.x.k), k: e.x.k, meses: e.x.meses, total: e.x.total, color: e.c }));
+      const tm = {};
+      C.meses.forEach(m => { tm[m] = sel.reduce((t, e) => t + (e.x.meses[m] || 0), 0); });
+      pie = { nombre: sel.length === 1 ? 'Total' : 'Total elegidos', meses: tm, total: sel.reduce((t, e) => t + e.x.total, 0) };
+    } else {
+      // Los 5 que más gastaron en los meses que se ven (no en el año): así no aparecen filas vacías
+      const enVista = x => meses.reduce((t, m) => t + (x.meses[m] || 0), 0);
+      const ord = C.orden.filter(x => enVista(x) > 0).sort((a, b) => enVista(b) - enVista(a));
+      const arriba = ord.slice(0, 5), resto = C.orden.filter(x => !arriba.includes(x)), nResto = ord.length - arriba.length;
+      filas = arriba.map(x => ({ nombre: etiqueta(x.k), k: x.k, meses: x.meses, total: x.total }));
+      if (resto.length) {
+        const ms = {};
+        resto.forEach(x => Object.keys(x.meses).forEach(m => { ms[m] = (ms[m] || 0) + x.meses[m]; }));
+        filas.push({ nombre: nResto ? `${OTROS} (${nResto})` : OTROS, k: null, meses: ms, total: resto.reduce((s, x) => s + x.total, 0) });
+      }
+      pie = { nombre: 'Total', meses: C.totalMes, total: C.totalAnio };
+    }
+    const max = Math.max(1, ...filas.map(f => Math.max(0, ...meses.map(m => f.meses[m] || 0))));
     const celda = v => {
       if (!v) return '<td class="cero">–</td>';
       const a = 0.1 + 0.75 * Math.sqrt(v / max);
       return `<td style="background:rgba(201,154,63,${a.toFixed(2)})" title="${clp(v)}">${corto(v).replace('$', '')}</td>`;
     };
-    return `<div class="seccion-titulo"><h2>Mes a mes · ${E.anio}</h2></div>
-      <div class="ct-tarjeta ct-matriz"><table><thead><tr><th>${esc(mayus(DIMS[E.dim]))}</th>${C.meses.map(m => `<th${m === E.mes && E.periodo === 'mes' ? ' class="hoy"' : ''}>${mesCorto(m)}</th>`).join('')}<th>Total</th></tr></thead>
-      <tbody>${filas.map(f => `<tr><th>${f.k ? `<button type="button" data-k="${esc(f.k)}">${esc(f.nombre)}</button>` : esc(f.nombre)}</th>${C.meses.map(m => celda(f.meses[m] || 0)).join('')}<td class="total">${corto(f.total).replace('$', '')}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><th>Total</th>${C.meses.map(m => `<td>${C.totalMes[m] ? corto(C.totalMes[m]).replace('$', '') : '–'}</td>`).join('')}<td class="total">${corto(C.totalAnio).replace('$', '')}</td></tr></tfoot></table>
-      <p>Montos en pesos, con IVA. k = miles · M = millones.</p></div>`;
+    const nombre = f => (f.color ? `<i style="background:${f.color}"></i>` : '') + esc(f.nombre);
+    const cambio = E.periodo === 'mes' && C.meses.length > N
+      ? `<button type="button" class="btn-texto" id="ctMesesTodos">${cortados ? 'Ver todo el año' : 'Ver solo ' + N + ' meses'}</button>` : '';
+    return `<div class="ct-tarjeta ct-matriz"><table><thead><tr><th>${esc(mayus(DIMS[E.dim]))}</th>${meses.map(m => `<th${m === E.mes && E.periodo === 'mes' ? ' class="hoy"' : ''}>${mesCorto(m)}</th>`).join('')}<th>Año</th></tr></thead>
+      <tbody>${filas.map(f => `<tr><th>${f.k ? `<button type="button" data-k="${esc(f.k)}">${nombre(f)}</button>` : nombre(f)}</th>${meses.map(m => celda(f.meses[m] || 0)).join('')}<td class="total">${corto(f.total).replace('$', '')}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th>${esc(pie.nombre)}</th>${meses.map(m => `<td>${pie.meses[m] ? corto(pie.meses[m]).replace('$', '') : '–'}</td>`).join('')}<td class="total">${corto(pie.total).replace('$', '')}</td></tr></tfoot></table>
+      <div class="ct-matriz-pie"><p>Montos en pesos, con IVA. k = miles · M = millones. «Año» = acumulado ${E.anio}.</p>${cambio}</div></div>`;
   }
 
   // ---------- Detalle de una categoría, producto o centro de costo ----------
@@ -519,7 +634,12 @@ const Control = (() => {
   function iniciar(g) {
     ganchos = g || {};
     const al = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) fn(b.dataset.v); }); };
-    const cambiar = (campo, v) => { if (E[campo] === v) return; E[campo] = v; verTodos = false; animar = true; pintar(); };
+    const cambiar = (campo, v) => {
+      if (E[campo] === v) return;
+      E[campo] = v; verTodos = false; animar = true;
+      if (campo === 'dim') { elegidos = []; buscando = false; textoBuscar = ''; }   // lo elegido es de otra dimensión
+      pintar();
+    };
     al('#ctAlcance', v => cambiar('alcance', v));
     al('#ctDim', v => cambiar('dim', v));
     al('#ctPeriodo', v => cambiar('periodo', v));
@@ -527,6 +647,8 @@ const Control = (() => {
     if (sel) sel.onchange = () => { E.anio = Number(sel.value); E.mes = null; animar = true; pintar(); };
     const r = $('#ctRefrescar');
     if (r) r.onclick = () => refrescar(true);
+    let ancho = window.innerWidth < 480;
+    window.addEventListener('resize', () => { const a = window.innerWidth < 480; if (a !== ancho && D && $('#v-control.activa')) { ancho = a; animar = false; pintar(); } else ancho = a; });
     const c = $('#ctCerrar');
     if (c) c.onclick = () => (ganchos.cerrarCapa ? ganchos.cerrarCapa() : ocultarDetalle());
   }
