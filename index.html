@@ -46,6 +46,7 @@
       <symbol id="i-girar" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
       <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.2v.3"/></symbol>
+      <symbol id="i-micro" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
       <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
       <symbol id="i-linterna" viewBox="0 0 24 24"><path d="M13 2.5L5.5 13.5h6l-1 8 8-11.5h-6z"/></symbol>
       <symbol id="i-basura" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4h5v3M6 7l1 13.5h10L18 7"/></symbol>
@@ -194,7 +195,10 @@
         <button class="btn btn-secundario" id="btnMasGaleria"><svg class="ico"><use href="#i-imagen"/></svg>Galería</button>
         <button class="btn btn-secundario" id="btnMasArchivo"><svg class="ico"><use href="#i-archivo"/></svg>Archivo</button>
       </div>
-      <div class="pie"><button class="btn btn-principal" id="btnContinuar">Continuar</button></div>
+      <div class="pie pie-voz">
+        <button class="btn btn-principal" id="btnVoz"><svg class="ico"><use href="#i-micro"/></svg>Dictar y registrar</button>
+        <button class="btn btn-secundario" id="btnContinuar">Continuar</button>
+      </div>
     </section>
 
     <!-- Datos del gasto -->
@@ -562,6 +566,20 @@
     <div id="ctDetCuerpo"></div>
   </div>
 
+  <!-- Registro por voz (1.18.0): foto + lo que se dice = registro automático; el agente de la sesión Caja Chica lo revisa después -->
+  <div class="dialogo-fondo" id="panelVoz" hidden>
+    <div class="dialogo voz" role="dialog" aria-modal="true" aria-labelledby="vozTitulo">
+      <h3 id="vozTitulo">Cuéntame el gasto</h3>
+      <p id="vozAyuda">Di qué compraste y para qué. Ej.: «almuerzo del equipo en terreno, proyecto 1538».</p>
+      <button type="button" class="voz-micro" id="vozMicro" aria-label="Hablar"><svg class="ico"><use href="#i-micro"/></svg></button>
+      <span class="voz-estado" id="vozEstado" aria-live="polite">Toca el micrófono y habla</span>
+      <textarea class="dialogo-campo" id="vozTexto" rows="3" placeholder="Lo que digas aparece aquí (también puedes escribirlo)"></textarea>
+      <div class="dialogo-botones">
+        <button class="btn btn-secundario" id="vozCancelar">Cancelar</button>
+        <button class="btn btn-principal" id="vozRegistrar" disabled>Registrar</button>
+      </div>
+    </div>
+  </div>
   <div class="dialogo-fondo" id="dialogo" hidden>
     <div class="dialogo" role="dialog" aria-modal="true" aria-labelledby="dialogoTitulo">
       <h3 id="dialogoTitulo"></h3>

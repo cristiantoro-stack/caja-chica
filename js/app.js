@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.17.0';
+  const VERSION = '1.18.0';
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -958,8 +958,12 @@
     $('#avisoReemplazo').hidden = !rz;
     if (rz) $('#textoReemplazo').textContent = `Cambiando los respaldos de ${rz.id}: quita, edita o suma páginas y guarda. El respaldo anterior queda guardado como constancia.`;
     $('#btnContinuar').disabled = !n || ocupado;
+    $('#btnVoz').hidden = !!rz;
+    $('#btnVoz').disabled = !n || ocupado;
+    $('#btnContinuar').classList.toggle('btn-principal', !!rz);
+    $('#btnContinuar').classList.toggle('btn-secundario', !rz);
     $('#btnContinuar').textContent = est.guardando && rz ? 'Guardando respaldo…' : est.convirtiendo > 0 ? 'Abriendo PDF…' : ocupado ? 'Procesando…'
-      : rz ? `Guardar respaldos de ${rz.id} (${paginasTexto(n)})` : `Continuar (${paginasTexto(n)})`;
+      : rz ? `Guardar respaldos de ${rz.id} (${paginasTexto(n)})` : `Llenar a mano (${paginasTexto(n)})`;
     pintarTira();
   }
 
@@ -2233,6 +2237,177 @@
     }
   }
 
+  // ---------- Registro por voz (Cristian, 11-12-2026) ----------
+  // Foto con el botón amarillo + decir qué se compró y para qué = registro automático, sin preguntar categoría ni CeCo.
+  // La app sugiere con lo que ya sabe (lectura del documento, proveedor conocido, palabras dichas) y marca el registro
+  // «Registro por voz: pendiente revisión del agente»; el agente de la sesión Caja Chica lo revisa y corrige después.
+  const MARCA_VOZ = 'Registro por voz: pendiente revisión del agente';
+  const sinTilde = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  // Palabra dicha → categoría de la hoja Listas (solo se usa si la categoría existe en la planilla)
+  const VOZ_CATEGORIAS = [
+    ['Combustible', /\b(bencina|combustible|petroleo|diesel|gasolina|cargar? (?:el )?estanque)\b/],
+    ['Movilización y estacionamiento', /\b(estacionamiento|peajes?|uber|taxi|cabify|didi|pasajes?|metro|bip|tag|movilizacion|colectivo|bus)\b/],
+    ['Viáticos', /\b(viaticos?|alojamiento|hotel|hostal|cabana|hospedaje)\b/],
+    ['Envíos y courier', /\b(envios?|courier|encomiendas?|starken|chilexpress|blue ?express|despacho)\b/],
+    ['Protocolizado de documentos', /\b(notaria|notarial|protocoliz\w*|legaliz\w*)\b/],
+    ['EPP', /\b(epp|cascos?|guantes?|zapatos? de seguridad|chalecos?|lentes? de seguridad|arnes|protector\w*|tapones?)\b/],
+    ['Tecnología y accesorios', /\b(cargador\w*|mouse|teclados?|notebook|adaptador\w*|disco|pendrive|router|switch|computador\w*|celular\w*|audifonos?|cables? (?:usb|hdmi|de red)|tecnologia|bateria\w*|pilas?)\b/],
+    ['Materiales y ferretería', /\b(ferreteria|tornillos?|pernos?|cables?|canaliz\w*|materiales?|herramientas?|sodimac|easy|pintura|taladro|brocas?|tarugos?|amarras?|cinta aisladora|silicona|tubos?)\b/],
+    ['Aseo y cafetería', /\b(aseo|cafe|azucar|cafeteria|limpieza|detergente|cloro|servilletas?|toalla\w*|papel higienico|bolsas? de basura)\b/],
+    ['Insumos de oficina', /\b(oficina|resma|papel|lapices?|toner|tinta|carpetas?|cuadernos?|archivador\w*|corchetera|post ?it|sobres?)\b/],
+    ['Alimentación equipo', /\b(almuerzos?|comida|colacion\w*|cena|desayuno|once|restaurant\w*|sandwich\w*|pizzas?|completos?|bebidas?|agua)\b/]
+  ];
+
+  /** El monto dicho («$12.500», «12500 pesos», «15 lucas»); null si no se dijo. Un número suelto no cuenta (puede ser un proyecto). */
+  function montoDeVoz(t) {
+    const s = sinTilde(t);
+    let m = s.match(/(\d{1,3}(?:[.\s]\d{3})+|\d+)\s*(?:lucas|mil)\b/);
+    if (m) return Number(soloDigitos(m[1])) * 1000;
+    m = s.match(/\$\s?(\d{1,3}(?:[.\s]\d{3})+|\d{3,})/) || s.match(/(?:total|monto|valor|costo)\s*(?:de|fue|es)?\s*\$?\s?(\d{1,3}(?:[.\s]\d{3})+|\d{3,})/)
+      || s.match(/(\d{1,3}(?:[.\s]\d{3})+|\d{3,})\s*pesos\b/);
+    return m ? Number(soloDigitos(m[1])) || null : null;
+  }
+
+  /** La categoría que corresponde a lo dicho, si existe en la planilla. «Cliente» + comida = atención a clientes. */
+  function categoriaDeVoz(t) {
+    const s = sinTilde(t), cats = listas().categorias || [], buscar = n => cats.find(c => sinTilde(c.nombre) === sinTilde(n));
+    if (/\bclientes?\b/.test(s) && /\b(almuerzo|comida|cena|desayuno|cafe|atencion|invitacion|restaurant\w*)\b/.test(s)) {
+      const c = buscar('Atención a clientes');
+      if (c) return c;
+    }
+    for (const [nombre, re] of VOZ_CATEGORIAS) if (re.test(s)) { const c = buscar(nombre); if (c) return c; }
+    return null;
+  }
+
+  /** CeCo dicho: «proyecto 1538» o «negocio 2989» → el código del catálogo con ese ID; también un código dicho tal cual. */
+  function cecoDeVoz(t) {
+    const s = sinTilde(t), cecos = listas().cecos || [];
+    const id = s.match(/\b(?:proyecto|negocio|id|obra|servicio)\s*(?:n(?:umero|°|ro)?\.?\s*)?(\d{3,5})\b/);
+    if (id) {
+      const c = cecos.filter(x => new RegExp('ID' + id[1] + '(?!\\d)', 'i').test(x.codigo));
+      if (c.length === 1) return c[0].codigo;
+    }
+    const literal = cecos.find(x => x.codigo.length > 5 && s.includes(sinTilde(x.codigo)));
+    return literal ? literal.codigo : null;
+  }
+
+  /** Empresa cliente dicha («almuerzo con el cliente Colbún por…» → «Colbún»). */
+  function empresaDeVoz(t) {
+    const m = String(t).match(/clientes?\s+(?:de\s+|del\s+)?([^,.;]+?)(?=\s+(?:por|para|en|de|del|sobre|y)\b|[,.;]|$)/i);
+    return m ? m[1].trim().slice(0, 60) : '';
+  }
+
+  /** Completa el formulario con lo dicho, sin pisar lo que la lectura del documento o el usuario ya pusieron (salvo la categoría). */
+  function aplicarVoz(texto) {
+    const t = String(texto || '').trim(), notas = [MARCA_VOZ];
+    const fr = t.charAt(0).toUpperCase() + t.slice(1);
+    if (!$('#fDetalle').value.trim()) $('#fDetalle').value = fr.slice(0, 300);
+    if (!(Number(soloDigitos($('#fMonto').value)) > 0)) {
+      const m = montoDeVoz(t);
+      if (m) { $('#fMonto').value = miles(m); notas.push('monto dicho, no leído del documento'); }
+    }
+    if (!$('#fFecha').value) { $('#fFecha').value = hoyISO(); notas.push('fecha no leída: se usó la de hoy'); }
+    if (GASTOS.includes(est.movimiento) && !est.plantilla) {
+      const c = categoriaDeVoz(t) || (!est.categoria && (listas().categorias || []).find(x => sinTilde(x.nombre) === 'otros'));
+      if (c && c.nombre !== est.categoria) elegirCategoria(c);
+      if (est.categoria === 'Atención a clientes') {
+        if (!$('#fEmpresa').value.trim()) $('#fEmpresa').value = empresaDeVoz(t) || 'Por confirmar';
+        if (!$('#fMotivo').value.trim()) $('#fMotivo').value = fr.slice(0, 120);
+      }
+      const ceco = cecoDeVoz(t);
+      if (ceco && !est.tocados.has('ceco')) { ponerCeco(ceco); $('#fCeco').classList.add('sugerido'); validarCeco(); }
+    }
+    const obs = $('#fObs').value.trim();
+    $('#fObs').value = [obs, notas.join('; ') + ` (dicho: «${t.slice(0, 200)}»)`].filter(Boolean).join(' · ');
+    tocarFormulario();
+  }
+
+  const esperarHasta = (condicion, ms) => new Promise(ok => {
+    const fin = Date.now() + ms, mirar = () => (condicion() || Date.now() > fin) ? ok() : setTimeout(mirar, 250);
+    mirar();
+  });
+
+  /** Lee el documento (si falta), aplica lo dicho y guarda. Si falta algo que no se puede suponer (el monto), queda el formulario abierto. */
+  async function registrarPorVoz(texto) {
+    if (est.guardando) return;
+    est.voz = { texto };
+    entrarDatos();
+    toast('Leyendo el documento y registrando…', 4000);
+    await esperarHasta(() => !est.paginas.some(p => p.procesando) && est.convirtiendo <= 0 && est.leyendoClave !== clavePaginas(), 100000);
+    if (est.vista !== 'datos' || !est.voz) return;     // el usuario salió mientras se leía
+    aplicarVoz(texto);
+    await guardar();
+  }
+
+  // Dictado: Web Speech API del teléfono (Chrome Android y Safari iOS). Sin ella, se escribe (el teclado también dicta).
+  let reconocedor = null, relojVoz = null;
+  function abrirVoz() {
+    if (!hayDocumento()) { toast('Primero saca la foto del documento'); return; }
+    const p = $('#panelVoz');
+    $('#vozTexto').value = '';
+    $('#vozRegistrar').disabled = true;
+    p.hidden = false;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    $('#vozMicro').hidden = !SR;
+    if (!SR) { $('#vozEstado').textContent = 'Este teléfono no dicta aquí: escríbelo (o usa el micrófono del teclado)'; $('#vozTexto').focus(); return; }
+    escucharVoz();
+  }
+
+  function escucharVoz() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    clearTimeout(relojVoz);
+    if (reconocedor) { try { reconocedor.stop(); } catch (e) { /* ya detenido */ } return; }
+    const r = new SR(), base = $('#vozTexto').value.trim();
+    r.lang = 'es-CL';
+    r.interimResults = true;
+    r.continuous = false;
+    reconocedor = r;
+    $('#vozMicro').classList.add('escuchando');
+    $('#vozEstado').textContent = 'Te escucho… (toca el micrófono para terminar)';
+    r.onresult = ev => {
+      let dicho = '';
+      for (let i = 0; i < ev.results.length; i++) dicho += ev.results[i][0].transcript;
+      $('#vozTexto').value = [base, dicho.trim()].filter(Boolean).join(' ');
+      $('#vozRegistrar').disabled = !$('#vozTexto').value.trim();
+    };
+    r.onerror = ev => {
+      $('#vozEstado').textContent = ev.error === 'not-allowed' || ev.error === 'service-not-allowed'
+        ? 'Sin permiso para el micrófono: actívalo en el navegador o escríbelo'
+        : ev.error === 'network' ? 'El dictado necesita conexión: escríbelo o reintenta' : ev.error === 'no-speech' ? 'No te escuché: toca el micrófono y habla' : 'No se pudo dictar: escríbelo';
+    };
+    r.onend = () => {
+      reconocedor = null;
+      $('#vozMicro').classList.remove('escuchando');
+      const t = $('#vozTexto').value.trim();
+      if (!t || $('#panelVoz').hidden) return;
+      // Automático: al terminar de hablar se registra solo; tocar el texto para corregir detiene la cuenta
+      let s = 3;
+      const contar = () => {
+        if ($('#panelVoz').hidden) return;
+        if (s <= 0) { confirmarVoz(); return; }
+        $('#vozEstado').textContent = `Registrando en ${s} s… (toca el texto para corregir)`;
+        s--;
+        relojVoz = setTimeout(contar, 1000);
+      };
+      contar();
+    };
+    try { r.start(); } catch (e) { reconocedor = null; $('#vozMicro').classList.remove('escuchando'); }
+  }
+
+  function cerrarVoz() {
+    clearTimeout(relojVoz);
+    if (reconocedor) { try { reconocedor.abort(); } catch (e) { /* nada */ } reconocedor = null; }
+    $('#vozMicro').classList.remove('escuchando');
+    $('#panelVoz').hidden = true;
+  }
+
+  function confirmarVoz() {
+    const t = $('#vozTexto').value.trim();
+    if (!t) { toast('Dime o escribe qué se compró y para qué'); return; }
+    cerrarVoz();
+    registrarPorVoz(t);
+  }
+
   function pintarLectura(estado, detalle) {
     const el = $('#lectura'), ico = n => `<svg class="ico"><use href="#${n}"/></svg>`;
     const textos = {
@@ -2455,7 +2630,7 @@
         meta: { capturadoEn: est.capturadoEn, origen: est.origen, dispositivo: navigator.userAgent, versionApp: VERSION,
           capturas: est.pdf ? null : est.paginas.map(p => p.captura || null), plantilla: est.plantilla || null,
           nombresEscritos: { proveedor: est.tocados.has('proveedor'), razonSocial: est.tocados.has('razonSocial') },
-          registradoPor: Api.config().nombre || '' },
+          registradoPor: Api.config().nombre || '', voz: est.voz ? est.voz.texto : null },
         forzar: !!forzar
       };
       if (!Api.configurada()) throw new Api.ErrorApi('La app aún no está vinculada', 'config');
@@ -2511,6 +2686,7 @@
     mostrarTiraEn(null);
     est.lecturaId++;
     est.formularioGuardado = null;
+    est.voz = null;
     clearTimeout(relojFormulario);
     relojFormulario = null;
     try { await DB.borrar('sesion', 'actual'); await DB.borrar('sesion', 'formulario'); } catch (e) { /* nada que borrar */ }
@@ -4379,6 +4555,12 @@
     $('#btnMasGaleria').onclick = () => $('#inGaleria').click();
     $('#btnMasArchivo').onclick = () => $('#inMasArchivo').click();
     $('#inMasArchivo').onchange = e => tomarArchivos(e, 'archivo');
+    $('#btnVoz').onclick = abrirVoz;
+    $('#vozMicro').onclick = escucharVoz;
+    $('#vozCancelar').onclick = cerrarVoz;
+    $('#vozRegistrar').onclick = confirmarVoz;
+    $('#vozTexto').addEventListener('input', () => { $('#vozRegistrar').disabled = !$('#vozTexto').value.trim(); });
+    $('#vozTexto').addEventListener('focus', () => { if (relojVoz) { clearTimeout(relojVoz); relojVoz = null; $('#vozEstado').textContent = 'Corrige y toca Registrar'; } });
     $('#btnContinuar').onclick = () => { if (est.reemplazo) guardarCambioRespaldo(); else entrarDatos(); };
     $('#btnVerAdjuntos').onclick = async () => {
       if (est.edicion) {
