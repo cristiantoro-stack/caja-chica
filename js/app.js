@@ -1,6 +1,6 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.18.1';
+  const VERSION = '1.19.0';
   // Control de gastos (dashboard) DESACTIVADO temporalmente por Cristian 15-12 («no ha resultado como esperaba»).
   // Para reactivarlo: true. El código y el servidor quedan intactos.
   const CONTROL_ACTIVO = false;
@@ -123,6 +123,8 @@
     if (vista === 'control') Control.abrir();
     if (vista === 'registro') pintarRegistro();
     if (vista === 'paginas') pintarPaginas();
+    // iPhone: el dictado se prepara mientras se saca la foto, para que al hablar ya esté listo
+    if (vista === 'paginas' && esIOS() && puedeGrabar()) prepararTranscriptor();
     if (vista === 'datos') pintarAdjuntosDatos();
     if (vista === 'entrega' && est.entrega) $('#tituloVista').textContent = est.entrega.tipo === 'Devolución' ? 'Devolución de tarjeta' : 'Entrega de tarjeta';
     if (vista === 'entrega') pintarPersonasActa();
@@ -2352,11 +2354,17 @@
   function modoTecladoVoz(msg) {
     clearTimeout(vigiaVoz);
     if (reconocedor) { const r = reconocedor; reconocedor = null; r.onend = r.onresult = r.onerror = null; try { r.abort(); } catch (e) { /* nada */ } }
+    pararGrabacion();
     $('#vozMicro').classList.remove('escuchando');
     $('#vozMicro').hidden = true;
     $('#vozEstado').textContent = msg;
     $('#vozTexto').focus();
   }
+  // 1.19.0: en iPhone la app graba la voz y la convierte en texto EN EL TELÉFONO (Whisper tiny, js/voz-worker.js):
+  // un botón, sin el teclado y sin servicios pagados. La primera vez descarga el modelo (~65 MB, queda guardado).
+  let modoVoz = 'web';
+  const puedeGrabar = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.Worker && window.WebAssembly
+    && (window.AudioContext || window.webkitAudioContext));
   function abrirVoz() {
     if (!hayDocumento()) { toast('Primero saca la foto del documento'); return; }
     const p = $('#panelVoz');
@@ -2365,11 +2373,149 @@
     p.hidden = false;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     $('#vozMicro').hidden = false;
-    if (!SR || esIOS()) { modoTecladoVoz('Toca el micrófono del teclado 🎤, dicta el gasto y luego toca Registrar'); return; }
+    modoVoz = SR && !esIOS() ? 'web' : puedeGrabar() ? 'grabar' : 'teclado';
+    if (modoVoz === 'teclado') { modoTecladoVoz('Toca el micrófono del teclado 🎤, dicta el gasto y luego toca Registrar'); return; }
+    if (modoVoz === 'grabar') { prepararTranscriptor(); grabarVoz(); return; }
     escucharVoz();
   }
 
+  // Cuenta regresiva común: al terminar de hablar se registra solo; tocar el texto para corregir la detiene
+  function cuentaVoz() {
+    const t = $('#vozTexto').value.trim();
+    if (!t || $('#panelVoz').hidden) return;
+    let s = 3;
+    const contar = () => {
+      if ($('#panelVoz').hidden) return;
+      if (s <= 0) { confirmarVoz(); return; }
+      $('#vozEstado').textContent = `Registrando en ${s} s… (toca el texto para corregir)`;
+      s--;
+      relojVoz = setTimeout(contar, 1000);
+    };
+    contar();
+  }
+
+  // --- Grabación + transcripción local ---
+  let transcriptor = null, transcriptorListo = false, esperaTexto = null, grab = null;
+  function prepararTranscriptor() {
+    if (transcriptor) return transcriptor;
+    try { transcriptor = new Worker('js/voz-worker.js', { type: 'module' }); } catch (e) { transcriptor = null; return null; }
+    transcriptor.onmessage = e => {
+      const m = e.data || {};
+      if (m.tipo === 'listo') transcriptorListo = true;
+      if (m.tipo === 'progreso' && !transcriptorListo && !$('#panelVoz').hidden && (!grab || esperaTexto)) {
+        $('#vozEstado').textContent = `Preparando el dictado (solo la primera vez, mejor con Wi-Fi): ${m.pct} %`;
+      }
+      if ((m.tipo === 'texto' || m.tipo === 'error') && esperaTexto) { const f = esperaTexto; esperaTexto = null; f(m); }
+      if (m.tipo === 'error' && !esperaTexto) { transcriptorListo = false; }
+    };
+    transcriptor.onerror = () => { const f = esperaTexto; esperaTexto = null; transcriptor = null; transcriptorListo = false; if (f) f({ tipo: 'error', error: 'worker' }); };
+    transcriptor.postMessage({ tipo: 'cargar' });
+    return transcriptor;
+  }
+
+  function grabarVoz() {
+    if (grab) return;
+    clearTimeout(relojVoz);
+    relojVoz = null;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC(); // dentro del toque: iOS solo deja abrir el audio con un gesto
+    const g = grab = { ctx, trozos: [], voz: false, ultimaVoz: 0, inicio: Date.now(), stream: null, proc: null, reloj: null };
+    $('#vozMicro').classList.add('escuchando');
+    $('#vozEstado').textContent = 'Te escucho… (toca el micrófono para terminar)';
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(stream => {
+      if (grab !== g) { stream.getTracks().forEach(t => t.stop()); return; }
+      g.stream = stream;
+      ctx.resume && ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = g.proc = ctx.createScriptProcessor(4096, 1, 1);
+      proc.onaudioprocess = ev => {
+        const d = ev.inputBuffer.getChannelData(0);
+        g.trozos.push(new Float32Array(d));
+        let s = 0;
+        for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+        if (Math.sqrt(s / d.length) > 0.02) { g.voz = true; g.ultimaVoz = Date.now(); }
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      // Corte automático: 1,6 s de silencio tras hablar; sin voz en 8 s; máximo 20 s
+      g.reloj = setInterval(() => {
+        const ahora = Date.now();
+        if (g.voz && ahora - g.ultimaVoz > 1600) terminarGrabacion();
+        else if (!g.voz && ahora - g.inicio > 8000) { pararGrabacion(); $('#vozEstado').textContent = 'No te escuché: toca el micrófono y habla'; }
+        else if (ahora - g.inicio > 20000) terminarGrabacion();
+      }, 200);
+    }).catch(err => {
+      pararGrabacion();
+      modoTecladoVoz(err && err.name === 'NotAllowedError'
+        ? 'Sin permiso para el micrófono: actívalo en Ajustes › Safari › Micrófono, o escribe el gasto'
+        : 'No se pudo usar el micrófono: escribe el gasto');
+    });
+  }
+
+  function pararGrabacion() {
+    const g = grab;
+    grab = null;
+    $('#vozMicro').classList.remove('escuchando');
+    if (!g) return null;
+    clearInterval(g.reloj);
+    try { g.proc && g.proc.disconnect(); } catch (e) { /* nada */ }
+    if (g.stream) g.stream.getTracks().forEach(t => t.stop());
+    try { g.ctx.close(); } catch (e) { /* nada */ }
+    return g;
+  }
+
+  // Une los trozos y los lleva a 16 kHz (lo que espera Whisper), con un promedio simple como filtro
+  function a16k(trozos, tasa) {
+    const n = trozos.reduce((s, t) => s + t.length, 0), todo = new Float32Array(n);
+    let o = 0;
+    for (const t of trozos) { todo.set(t, o); o += t.length; }
+    if (tasa === 16000) return todo;
+    const paso = tasa / 16000, sal = new Float32Array(Math.floor(n / paso));
+    for (let i = 0; i < sal.length; i++) {
+      const a = Math.floor(i * paso), b = Math.min(n, Math.floor((i + 1) * paso));
+      let s = 0;
+      for (let j = a; j < b; j++) s += todo[j];
+      sal[i] = b > a ? s / (b - a) : todo[a] || 0;
+    }
+    return sal;
+  }
+
+  // Palabras de caja chica que el dictado del teléfono suele oír mal (medido 15-12: «Vencina», «Al muerto… enterno»)
+  const CORRECCIONES_VOZ = [
+    [/\b(?:al ?muert[oa]s?|al ?muerzo|almuerto)\b/gi, 'almuerzo'],
+    [/\b(?:[bv]en[sz]ina|vencina)\b/gi, 'bencina'],
+    [/\b(?:en ?ter+e?r?eno|enterno|en terno)\b/gi, 'en terreno'],
+    [/\b(?:pea[gj]es?|pella[jg]e)\b/gi, m => /s$/i.test(m) ? 'peajes' : 'peaje'],
+    [/\b(?:estaciona ?miento)\b/gi, 'estacionamiento'],
+    [/\btarjeta vip\b/gi, 'tarjeta Bip']
+  ];
+  const corregirDictado = t => CORRECCIONES_VOZ.reduce((s, [re, por]) => s.replace(re, por), String(t || ''));
+  // Frases que Whisper inventa con silencio o ruido
+  const ALUCINACION = /amara\.org|subt[ií]tulos|gracias por ver|suscr[ií]bete|^\W*(gracias|m[uú]sica)?\W*$/i;
+  function terminarGrabacion() {
+    const g = pararGrabacion();
+    if (!g || !g.voz) { $('#vozEstado').textContent = 'No te escuché: toca el micrófono y habla'; return; }
+    const audio = a16k(g.trozos, g.ctx.sampleRate);
+    const w = prepararTranscriptor();
+    if (!w) { modoTecladoVoz('Este teléfono no puede dictar aquí: escribe el gasto'); return; }
+    $('#vozEstado').textContent = transcriptorListo ? 'Escribiendo lo que dijiste…' : 'Preparando el dictado (solo la primera vez, mejor con Wi-Fi)…';
+    $('#vozMicro').disabled = true;
+    esperaTexto = m => {
+      $('#vozMicro').disabled = false;
+      if ($('#panelVoz').hidden) return;
+      if (m.tipo === 'error') { modoTecladoVoz('No se pudo convertir la voz en texto: escribe el gasto'); $('#vozMicro').hidden = false; return; }
+      const dicho = corregirDictado(String(m.texto || '').trim().replace(/[.。!¡¿?]+$/g, '').trim());
+      if (!dicho || ALUCINACION.test(dicho)) { $('#vozEstado').textContent = 'No te entendí: toca el micrófono y repite'; return; }
+      const base = $('#vozTexto').value.trim();
+      $('#vozTexto').value = [base, dicho].filter(Boolean).join(' ');
+      $('#vozRegistrar').disabled = false;
+      cuentaVoz();
+    };
+    w.postMessage({ tipo: 'transcribir', audio }, [audio.buffer]);
+  }
+
   function escucharVoz() {
+    if (modoVoz === 'grabar') { if (esperaTexto) return; if (grab) terminarGrabacion(); else grabarVoz(); return; }
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     clearTimeout(relojVoz);
     relojVoz = null;
@@ -2413,18 +2559,7 @@
       if (reconocedor !== r) return;
       reconocedor = null;
       $('#vozMicro').classList.remove('escuchando');
-      const t = $('#vozTexto').value.trim();
-      if (!t || $('#panelVoz').hidden) return;
-      // Automático: al terminar de hablar se registra solo; tocar el texto para corregir detiene la cuenta
-      let s = 3;
-      const contar = () => {
-        if ($('#panelVoz').hidden) return;
-        if (s <= 0) { confirmarVoz(); return; }
-        $('#vozEstado').textContent = `Registrando en ${s} s… (toca el texto para corregir)`;
-        s--;
-        relojVoz = setTimeout(contar, 1000);
-      };
-      contar();
+      cuentaVoz();
     };
     try { r.start(); } catch (e) { modoTecladoVoz('No se pudo dictar: escribe el gasto o usa el micrófono del teclado 🎤'); }
   }
@@ -2434,6 +2569,9 @@
     relojVoz = null;
     clearTimeout(vigiaVoz);
     if (reconocedor) { const r = reconocedor; reconocedor = null; r.onend = r.onresult = r.onerror = null; try { r.abort(); } catch (e) { /* nada */ } }
+    pararGrabacion();
+    esperaTexto = null;
+    $('#vozMicro').disabled = false;
     $('#vozMicro').classList.remove('escuchando');
     $('#panelVoz').hidden = true;
   }
@@ -4600,6 +4738,7 @@
     $('#vozTexto').addEventListener('input', () => { $('#vozRegistrar').disabled = !$('#vozTexto').value.trim(); });
     $('#vozTexto').addEventListener('focus', () => {
       if (reconocedor) { modoTecladoVoz('Escribe o dicta con el teclado 🎤 y toca Registrar'); $('#vozMicro').hidden = false; return; }
+      if (grab) { pararGrabacion(); $('#vozEstado').textContent = 'Escribe el gasto y toca Registrar (o toca el micrófono para hablar)'; return; }
       if (relojVoz) { clearTimeout(relojVoz); relojVoz = null; $('#vozEstado').textContent = 'Corrige y toca Registrar'; } });
     $('#btnContinuar').onclick = () => { if (est.reemplazo) guardarCambioRespaldo(); else entrarDatos(); };
     $('#btnVerAdjuntos').onclick = async () => {
