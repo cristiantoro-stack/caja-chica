@@ -1,6 +1,9 @@
 /* App Caja Chica · flujo: capturar → revisar páginas → datos del gasto → guardar en Drive y en la planilla. */
 (() => {
-  const VERSION = '1.18.0';
+  const VERSION = '1.18.1';
+  // Control de gastos (dashboard) DESACTIVADO temporalmente por Cristian 15-12 («no ha resultado como esperaba»).
+  // Para reactivarlo: true. El código y el servidor quedan intactos.
+  const CONTROL_ACTIVO = false;
   const MAX_BYTES = 20 * 1048576;
   const $ = s => document.querySelector(s);
   const $$ = s => Array.from(document.querySelectorAll(s));
@@ -105,6 +108,7 @@
   const profundidad = () => estadoActual().prof || 0;
 
   function mostrar(vista) {
+    if (vista === 'control' && !CONTROL_ACTIVO) vista = 'inicio';
     if (vista !== 'datos' && est.edicion) salirEdicion();
     if (vista !== 'entrega') { clearInterval(relojDeclaracion); relojDeclaracion = null; }
     est.vista = vista;
@@ -2340,7 +2344,19 @@
   }
 
   // Dictado: Web Speech API del teléfono (Chrome Android y Safari iOS). Sin ella, se escribe (el teclado también dicta).
-  let reconocedor = null, relojVoz = null;
+  // 1.18.1: en iPhone/iPad (sobre todo instalada en la pantalla de inicio) el dictado web se queda en «Te escucho…»
+  // sin resultados ni fin. Ahí se usa el micrófono del teclado de iOS, que sí funciona; en el resto, un vigilante
+  // corta la escucha colgada y pasa a modo teclado.
+  let reconocedor = null, relojVoz = null, vigiaVoz = null;
+  const esIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function modoTecladoVoz(msg) {
+    clearTimeout(vigiaVoz);
+    if (reconocedor) { const r = reconocedor; reconocedor = null; r.onend = r.onresult = r.onerror = null; try { r.abort(); } catch (e) { /* nada */ } }
+    $('#vozMicro').classList.remove('escuchando');
+    $('#vozMicro').hidden = true;
+    $('#vozEstado').textContent = msg;
+    $('#vozTexto').focus();
+  }
   function abrirVoz() {
     if (!hayDocumento()) { toast('Primero saca la foto del documento'); return; }
     const p = $('#panelVoz');
@@ -2348,34 +2364,53 @@
     $('#vozRegistrar').disabled = true;
     p.hidden = false;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    $('#vozMicro').hidden = !SR;
-    if (!SR) { $('#vozEstado').textContent = 'Este teléfono no dicta aquí: escríbelo (o usa el micrófono del teclado)'; $('#vozTexto').focus(); return; }
+    $('#vozMicro').hidden = false;
+    if (!SR || esIOS()) { modoTecladoVoz('Toca el micrófono del teclado 🎤, dicta el gasto y luego toca Registrar'); return; }
     escucharVoz();
   }
 
   function escucharVoz() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     clearTimeout(relojVoz);
-    if (reconocedor) { try { reconocedor.stop(); } catch (e) { /* ya detenido */ } return; }
+    relojVoz = null;
+    if (reconocedor) {
+      // Terminar: si el navegador no avisa el fin en 1,5 s, se fuerza para no quedar pegado
+      const r = reconocedor;
+      try { r.stop(); } catch (e) { /* ya detenido */ }
+      clearTimeout(vigiaVoz);
+      vigiaVoz = setTimeout(() => { if (reconocedor === r && r.onend) r.onend(); }, 1500);
+      return;
+    }
     const r = new SR(), base = $('#vozTexto').value.trim();
+    let oyo = false;
     r.lang = 'es-CL';
     r.interimResults = true;
     r.continuous = false;
     reconocedor = r;
     $('#vozMicro').classList.add('escuchando');
     $('#vozEstado').textContent = 'Te escucho… (toca el micrófono para terminar)';
+    // Vigilante: sin ninguna palabra en 8 s, o escucha de más de 25 s, se corta y se pasa al teclado
+    clearTimeout(vigiaVoz);
+    vigiaVoz = setTimeout(() => { if (reconocedor === r && !oyo) modoTecladoVoz('No te escuché: escribe el gasto o dicta con el micrófono del teclado 🎤'); }, 8000);
+    setTimeout(() => { if (reconocedor === r && r.onend) { try { r.stop(); } catch (e) { /* nada */ } r.onend(); } }, 25000);
     r.onresult = ev => {
+      oyo = true;
       let dicho = '';
       for (let i = 0; i < ev.results.length; i++) dicho += ev.results[i][0].transcript;
       $('#vozTexto').value = [base, dicho.trim()].filter(Boolean).join(' ');
       $('#vozRegistrar').disabled = !$('#vozTexto').value.trim();
     };
     r.onerror = ev => {
-      $('#vozEstado').textContent = ev.error === 'not-allowed' || ev.error === 'service-not-allowed'
-        ? 'Sin permiso para el micrófono: actívalo en el navegador o escríbelo'
-        : ev.error === 'network' ? 'El dictado necesita conexión: escríbelo o reintenta' : ev.error === 'no-speech' ? 'No te escuché: toca el micrófono y habla' : 'No se pudo dictar: escríbelo';
+      if (ev.error === 'no-speech') { $('#vozEstado').textContent = 'No te escuché: toca el micrófono y habla'; return; }
+      if (ev.error === 'aborted') return;
+      modoTecladoVoz(ev.error === 'not-allowed' || ev.error === 'service-not-allowed'
+        ? 'Sin permiso para el micrófono: escribe el gasto o dicta con el micrófono del teclado 🎤'
+        : ev.error === 'network' ? 'El dictado necesita conexión: escribe el gasto o usa el micrófono del teclado 🎤' : 'No se pudo dictar: escribe el gasto o usa el micrófono del teclado 🎤');
     };
     r.onend = () => {
+      r.onend = null; // una sola vez (el vigilante también puede cerrarlo)
+      clearTimeout(vigiaVoz);
+      if (reconocedor !== r) return;
       reconocedor = null;
       $('#vozMicro').classList.remove('escuchando');
       const t = $('#vozTexto').value.trim();
@@ -2391,12 +2426,14 @@
       };
       contar();
     };
-    try { r.start(); } catch (e) { reconocedor = null; $('#vozMicro').classList.remove('escuchando'); }
+    try { r.start(); } catch (e) { modoTecladoVoz('No se pudo dictar: escribe el gasto o usa el micrófono del teclado 🎤'); }
   }
 
   function cerrarVoz() {
     clearTimeout(relojVoz);
-    if (reconocedor) { try { reconocedor.abort(); } catch (e) { /* nada */ } reconocedor = null; }
+    relojVoz = null;
+    clearTimeout(vigiaVoz);
+    if (reconocedor) { const r = reconocedor; reconocedor = null; r.onend = r.onresult = r.onerror = null; try { r.abort(); } catch (e) { /* nada */ } }
     $('#vozMicro').classList.remove('escuchando');
     $('#panelVoz').hidden = true;
   }
@@ -4528,7 +4565,8 @@
     $('#btnVolver').onclick = () => history.back();
     $('#btnAjustes').onclick = () => ir('ajustes');
     Control.iniciar({ abrirCapa, cerrarCapa, abrirRegistro, toast });
-    $('#btnControl').onclick = () => ir('control');
+    $('#btnControl').hidden = !CONTROL_ACTIVO;
+    $('#btnControl').onclick = () => { if (CONTROL_ACTIVO) ir('control'); };
     $$('[data-ir]').forEach(b => { b.onclick = () => (b.dataset.ir === 'inicio' ? volverInicio() : ir(b.dataset.ir)); });
 
     const libre = () => Date.now() >= (est.bloqueoToques || 0);
@@ -4560,7 +4598,9 @@
     $('#vozCancelar').onclick = cerrarVoz;
     $('#vozRegistrar').onclick = confirmarVoz;
     $('#vozTexto').addEventListener('input', () => { $('#vozRegistrar').disabled = !$('#vozTexto').value.trim(); });
-    $('#vozTexto').addEventListener('focus', () => { if (relojVoz) { clearTimeout(relojVoz); relojVoz = null; $('#vozEstado').textContent = 'Corrige y toca Registrar'; } });
+    $('#vozTexto').addEventListener('focus', () => {
+      if (reconocedor) { modoTecladoVoz('Escribe o dicta con el teclado 🎤 y toca Registrar'); $('#vozMicro').hidden = false; return; }
+      if (relojVoz) { clearTimeout(relojVoz); relojVoz = null; $('#vozEstado').textContent = 'Corrige y toca Registrar'; } });
     $('#btnContinuar').onclick = () => { if (est.reemplazo) guardarCambioRespaldo(); else entrarDatos(); };
     $('#btnVerAdjuntos').onclick = async () => {
       if (est.edicion) {
